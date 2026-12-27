@@ -61,7 +61,7 @@ one. Plan units lost their debt parameters and expense ratio in the same way.
   A payload that is incomplete or has unknown keys is rejected on load.
 * Every `PlannedSimulationUnit` field that affects results has its own column.
   External cash-flow schedules, previously refused, are stored too. The one
-  value not returned as given is `horizon_months=None`: the length of the unit's
+  stored value not returned as given is `horizon_months=None`: the length of the unit's
   dataset is stored and loaded in its place. It differs from the horizon used in
   execution, which is the experiment's, if the two lengths differ. Study builders
   always set the unit horizon.

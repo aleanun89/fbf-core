@@ -906,6 +906,15 @@ class SQLiteRepository:
 
         def _do_save() -> str:
             with self._connect_immediate() as conn:
+                # Another writer may have deleted the experiment since it was loaded.
+                active = conn.execute(
+                    "SELECT 1 FROM experiments "
+                    "WHERE experiment_id = ? AND deleted_at IS NULL",
+                    (experiment_id,),
+                ).fetchone()
+                if not active:
+                    raise StudyNotFoundError(f"Experiment not found: {experiment_id}")
+
                 conn.execute(
                     """
                     INSERT INTO research_plans (
@@ -1044,7 +1053,8 @@ class SQLiteRepository:
         A failed attempt is reset in place with a fresh ``attempt_id`` and its
         partial result rows are deleted.  An attempt already marked
         ``executing`` raises ``ExecutionInProgressError``; it is never
-        abandoned automatically.
+        abandoned automatically.  A missing or deleted plan raises
+        ``PlanNotFoundError``.
         """
         validate_context(context)
         if expected_units <= 0:
@@ -1054,7 +1064,7 @@ class SQLiteRepository:
             with self._immediate_transaction() as conn:
                 plan = conn.execute(
                     "SELECT status, unit_count FROM research_plans "
-                    "WHERE plan_id = ?",
+                    "WHERE plan_id = ? AND deleted_at IS NULL",
                     (plan_id,),
                 ).fetchone()
                 if not plan:
@@ -1466,6 +1476,7 @@ class SQLiteRepository:
 
         Section 12.3: save_execution_result(plan_id, result, context, duration).
         Atomic transaction with plan verification and status transition.
+        A missing or deleted plan raises ``PlanNotFoundError``.
         """
         validate_context(context)
 
@@ -1474,21 +1485,21 @@ class SQLiteRepository:
         failure_count = sum(1 for r in simulation_results if not r.statistics.success)
         total_units = len(simulation_results)
 
-        # Verify plan exists and check status (Section 12.3: status transitions)
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT status FROM research_plans WHERE plan_id = ?", (plan_id,)
-            ).fetchone()
-            if not row:
-                raise PlanNotFoundError(f"Plan not found: {plan_id}")
-            current_status = row[0]
-            if current_status == "completed":
-                raise PersistenceError("Cannot save result for completed plan")
-
         result_id = generate_uuid()
 
         def _do_save() -> str:
             with self._connect_immediate() as conn:
+                # Verify plan exists and check status (Section 12.3: status transitions)
+                row = conn.execute(
+                    "SELECT status FROM research_plans "
+                    "WHERE plan_id = ? AND deleted_at IS NULL",
+                    (plan_id,),
+                ).fetchone()
+                if not row:
+                    raise PlanNotFoundError(f"Plan not found: {plan_id}")
+                if row[0] == "completed":
+                    raise PersistenceError("Cannot save result for completed plan")
+
                 existing = conn.execute(
                     "SELECT result_id, status FROM execution_results "
                     "WHERE plan_id = ?",

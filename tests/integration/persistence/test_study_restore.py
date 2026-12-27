@@ -6,6 +6,7 @@ deleted plans belong to the incoming study. They must stay deleted.
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
@@ -23,6 +24,7 @@ from fbf.core.persistence.studies.sqlite import (
     DuplicateStudyError,
     ExperimentIdentity,
     PersistenceReconstructionContext,
+    PlanNotFoundError,
     ResultsNotFoundError,
     SimulationResultCodec,
     SQLiteRepository,
@@ -256,3 +258,94 @@ def test_concurrent_restore_is_a_duplicate(
         repo.save_experiment(_IDENTITY, experiment, context)
 
     assert winners == [experiment_id]
+
+
+def _delete_before_next_write(
+    repo: SQLiteRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Let another writer delete the study just before the next transaction."""
+    connect = repo._connect_immediate
+
+    def _delete_first() -> Any:
+        monkeypatch.setattr(repo, "_connect_immediate", connect)
+        SQLiteRepository(repo.db_path).logical_delete_experiment(_IDENTITY)
+        return connect()
+
+    monkeypatch.setattr(repo, "_connect_immediate", _delete_first)
+
+
+def test_plan_is_not_attached_to_a_study_deleted_meanwhile(
+    tmp_path: Path,
+    dataset: Dataset,
+    context: PersistenceReconstructionContext,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    study = _study(dataset)
+    repo = SQLiteRepository(str(tmp_path / "r.db"))
+    experiment_id = repo.save_experiment(
+        _IDENTITY, study.experiment_definition, context
+    )
+    _delete_before_next_write(repo, monkeypatch)
+
+    with pytest.raises(StudyNotFoundError):
+        repo.save_plan(study.plan, experiment_id, context)
+
+    repo.save_experiment(_IDENTITY, study.experiment_definition, context)
+    assert repo.list_plans_for_experiment(experiment_id) == []
+
+
+@pytest.mark.parametrize("meanwhile", (False, True), ids=("before", "meanwhile"))
+@pytest.mark.parametrize("streaming", (False, True), ids=("whole", "streaming"))
+def test_deleted_plan_accepts_no_new_execution(
+    tmp_path: Path,
+    dataset: Dataset,
+    context: PersistenceReconstructionContext,
+    monkeypatch: pytest.MonkeyPatch,
+    streaming: bool,
+    meanwhile: bool,
+) -> None:
+    study = _study(dataset)
+    repo = SQLiteRepository(str(tmp_path / "r.db"))
+    experiment_id = repo.save_experiment(
+        _IDENTITY, study.experiment_definition, context
+    )
+    plan_id = repo.save_plan(study.plan, experiment_id, context)
+    result = execute_study_plan(study, options=ExecutionOptions())
+    if meanwhile:
+        _delete_before_next_write(repo, monkeypatch)
+    else:
+        repo.logical_delete_experiment(_IDENTITY)
+
+    with pytest.raises(PlanNotFoundError):
+        if streaming:
+            repo.begin_execution(plan_id, len(study.plan.units), context)
+        else:
+            repo.save_execution_result(plan_id, result, context, 1.0)
+
+    with sqlite3.connect(repo.db_path) as conn:
+        stored = conn.execute("SELECT COUNT(*) FROM execution_results").fetchone()[0]
+    assert stored == 0
+
+
+def test_execution_in_progress_can_finish_after_deletion(
+    tmp_path: Path, dataset: Dataset, context: PersistenceReconstructionContext
+) -> None:
+    study = _study(dataset)
+    repo = SQLiteRepository(str(tmp_path / "r.db"))
+    experiment_id = repo.save_experiment(
+        _IDENTITY, study.experiment_definition, context
+    )
+    plan_id = repo.save_plan(study.plan, experiment_id, context)
+    results = execute_study_plan(
+        study, options=ExecutionOptions()
+    ).experiment_result.simulation_results
+    attempt = repo.begin_execution(plan_id, len(results), context)
+    repo.logical_delete_experiment(_IDENTITY)
+
+    repo.append_execution_slice(
+        attempt.result_id, attempt.attempt_id, 0, results, context
+    )
+    completed = repo.complete_execution(attempt.result_id, attempt.attempt_id, 1.0)
+
+    assert completed.status == "completed"
+    assert repo.find_result_by_plan(plan_id) is None

@@ -377,9 +377,11 @@ properties:
   studies must be regenerated rather than migrated in place.
 * **Codec pattern:** New persisted types require encoder/decoders. Lossless
   round-trip is mandatory: every domain object persisted and retrieved must be
-  field-for-field identical. The exception is a plan unit without its own
-  horizon: `horizon_months=None` is loaded as the length of the unit's dataset.
-  An unsupported policy type is rejected on save.
+  field-for-field identical, with two exceptions. A plan unit without its own
+  horizon (`horizon_months=None`) is loaded with the length of its dataset. The
+  dataset is not stored: it is reloaded from `data_dir` and not compared with the
+  stored fingerprint, so it can differ from the one that was saved. An
+  unsupported policy type is rejected on save.
   Loaded policies are data-only carriers: they expose the original type name and
   parameters but cannot be executed.
 * **Decimal storage:** All Decimal values stored as strings to avoid
