@@ -1,0 +1,12 @@
+.git
+.worktrees
+agents
+.venv
+build
+dist
+data/outputs
+**/__pycache__
+**/*.egg-info
+.mypy_cache
+.ruff_cache
+.pytest_cache
