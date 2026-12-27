@@ -223,7 +223,8 @@ attempt; coverage verification runs before results become visible.
 Interrupted work is recovered or failed explicitly, never by age.
 
 **Soft deletion:** `deleted_at` columns restore by semantic equivalence of
-content fields, not ID matching.
+content fields, not ID matching. The dataset is compared through a stored
+fingerprint, because the database keeps no copy of the market data.
 
 ---
 

@@ -26,6 +26,47 @@ equivalent-field set.
 
 ---
 
+## Lossless Policy and Plan-Unit Persistence
+
+**Context:** The policy codecs stored only `equity_allocation` and
+`withdrawal_rate` and filled anything missing with a default. A glidepath was
+stored as 100% equity, an escalating withdrawal lost its escalation rate, and
+policies that differed only in the dropped values collapsed into one row. A
+different study could therefore pass the equivalence check and replace a deleted
+one. Plan units lost their debt parameters and expense ratio in the same way.
+
+**Decision:**
+
+* `POLICY_FIELDS` in `policy_data.py` lists each policy type with all of its
+  constructor parameters. A policy is stored under its exact class name with
+  every parameter. Any other class, subclasses included, is rejected on save.
+  A payload that is incomplete or has unknown keys is rejected on load.
+* Every `PlannedSimulationUnit` field that affects results has its own column.
+  External cash-flow schedules, previously refused, are stored too.
+* The study stores a SHA-256 over every field of every dataset snapshot. It is
+  part of the equivalent-field set. A successful restore also restores the plans
+  deleted with the study, in the transaction that made the comparison.
+* Loaded policies remain data-only carriers. They expose `policy_type` and
+  `parameters`; executing them is still an error.
+
+**Discarded alternatives:** Reading policy attributes by reflection would store
+new parameters without review and could not tell state from parameters.
+Returning executable policies on load would remove the deliberate separation
+between persisted data and runnable configuration. Migrating version 8 databases
+is impossible: the dropped values are not in them.
+
+**Consequence:** Schema version 9 rejects older databases and their studies must
+be run again. A new policy type or parameter needs an entry in `POLICY_FIELDS`;
+a test over all concrete policy classes fails without it. The
+fingerprint and the policy comparison use the exact decimal text, so `0.6` and
+`0.60` count as different and the restore is refused. Equivalence covers the
+`ExperimentDefinition` only. Study builders put just the first value of each
+policy array in it, so a change limited to later sweep values or to unit
+parameters such as the expense ratio is not detected when the study is restored;
+such a change needs a new revision.
+
+---
+
 ## Optional Maximum Drawdown
 
 **Decision:** Maximum drawdown and per-month drawdown are optional values.

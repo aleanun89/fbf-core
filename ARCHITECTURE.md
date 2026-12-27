@@ -366,13 +366,17 @@ properties:
   expose only `completed` rows. Interrupted work is recovered or failed
   explicitly, never by age.
 * **Soft deletion:** Entities are soft-deleted via `deleted_at` columns.
-  Restoration requires semantic equivalence of content fields, not ID matching.
+  Restoration requires semantic equivalence of content fields, including every
+  policy parameter and the dataset fingerprint, not ID matching. A study and its
+  plans are restored in one transaction.
 * **Schema evolution:** A version-tracking table records the current schema
   version. Databases created by an older schema are rejected on open; persisted
   studies must be regenerated rather than migrated in place.
 * **Codec pattern:** New persisted types require encoder/decoders. Lossless
   round-trip is mandatory: every domain object persisted and retrieved must be
-  field-for-field identical.
+  field-for-field identical. An unsupported policy type is rejected on save.
+  Loaded policies are data-only carriers: they expose the original type name and
+  parameters but cannot be executed.
 * **Decimal storage:** All Decimal values stored as strings to avoid
   floating-point precision loss.
 
