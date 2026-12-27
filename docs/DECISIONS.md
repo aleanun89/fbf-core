@@ -21,8 +21,26 @@ determined by configuration fields such as name, revision, description,
 dataset configuration, and policy definitions. Timestamps, UUIDs, durations,
 and simulation results are provenance or outputs, not identity.
 
+**Scope:** Equivalence covers the `ExperimentDefinition`: name, revision,
+description, dataset fingerprint, horizon, initial wealth, cohort start dates and
+the policies in the definition. It does not cover plan units. Study builders put
+only representative policies in the definition: normally the first value of each
+policy array; for Part 52 a policy whose borrow percentage and drawdown threshold
+are left at zero; for Part 42 fixed policies that ignore the configuration. The
+definition also has a single horizon, not the horizon of each unit. A change in
+later sweep values, shorter horizons, expense ratio, final value target or debt
+terms is therefore not detected.
+
+**Plans are not restored:** Because of that scope, an equivalent experiment does
+not prove that the deleted plans belong to the incoming study. Restoring them
+could list the results of one study beside those of another, and would duplicate
+the plan of an identical study, since callers always save the experiment and then
+its plan. Deleted plans and their results stay deleted and hidden from every
+query. The caller saves its plan again under the restored experiment.
+
 **Consequence:** Every future persisted entity must define its explicit
-equivalent-field set.
+equivalent-field set. A query that starts from a plan or result ID must exclude
+deleted plans itself, because their experiment may be active again.
 
 ---
 
@@ -42,10 +60,11 @@ one. Plan units lost their debt parameters and expense ratio in the same way.
   every parameter. Any other class, subclasses included, is rejected on save.
   A payload that is incomplete or has unknown keys is rejected on load.
 * Every `PlannedSimulationUnit` field that affects results has its own column.
-  External cash-flow schedules, previously refused, are stored too.
+  External cash-flow schedules, previously refused, are stored too. The one
+  value not returned as given is `horizon_months=None`: the effective experiment
+  horizon is stored, so the unit is loaded with that number.
 * The study stores a SHA-256 over every field of every dataset snapshot. It is
-  part of the equivalent-field set. A successful restore also restores the plans
-  deleted with the study, in the transaction that made the comparison.
+  part of the equivalent-field set.
 * Loaded policies remain data-only carriers. They expose `policy_type` and
   `parameters`; executing them is still an error.
 
@@ -59,11 +78,7 @@ is impossible: the dropped values are not in them.
 be run again. A new policy type or parameter needs an entry in `POLICY_FIELDS`;
 a test over all concrete policy classes fails without it. The
 fingerprint and the policy comparison use the exact decimal text, so `0.6` and
-`0.60` count as different and the restore is refused. Equivalence covers the
-`ExperimentDefinition` only. Study builders put just the first value of each
-policy array in it, so a change limited to later sweep values or to unit
-parameters such as the expense ratio is not detected when the study is restored;
-such a change needs a new revision.
+`0.60` count as different and the restore is refused.
 
 ---
 
