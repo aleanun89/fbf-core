@@ -1578,17 +1578,22 @@ class SQLiteRepository:
             # Load the associated plan
             plan = self.load_plan(plan_id, context)
 
-            # Reconstruct ExperimentDefinition with proper simulation contexts
+            # Reconstruct the simulation contexts from the plan units.  This must
+            # stay in step with ``ResearchExecutor._create_context_for_unit``.
             exp_def = plan.experiment_definition
             sim_contexts = tuple(
                 SimulationContext(
                     experiment_name=exp_def.name,
-                    cohort=unit.cohort.start_date.isoformat(),
+                    cohort=unit.cohort.id or unit.cohort.start_date.isoformat(),
                     start_date=unit.cohort.start_date,
-                    horizon_months=exp_def.horizon_months,
+                    horizon_months=(
+                        unit.horizon_months
+                        if unit.horizon_months is not None
+                        else exp_def.horizon_months
+                    ),
                     initial_wealth=exp_def.initial_wealth,
                     initial_portfolio=unit.initial_portfolio,
-                    dataset=exp_def.dataset,
+                    dataset=unit.dataset,
                     allocation_policy=unit.allocation_policy,
                     withdrawal_policy=unit.withdrawal_policy,
                     withdrawal_base=unit.withdrawal_base,
@@ -1622,11 +1627,16 @@ class SQLiteRepository:
         Query API for infrastructure layer.
         """
         with self._connect() as conn:
+                    final_value_target=unit.final_value_target,
             row = conn.execute(
+                    external_cash_flow_schedule=unit.external_cash_flow_schedule,
                 "SELECT experiment_id FROM experiments "
                 "WHERE name = ? AND deleted_at IS NULL "
+                    interest_rate_schedule=unit.interest_rate_schedule,
                 "ORDER BY revision DESC LIMIT 1",
                 (name,)
+                    expense_ratio=unit.expense_ratio,
+                    debt_interest_rate_is_real=unit.debt_interest_rate_is_real,
             ).fetchone()
             return row[0] if row else None
 

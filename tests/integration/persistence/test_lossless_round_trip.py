@@ -16,6 +16,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -42,11 +43,13 @@ from fbf.core.domain.policies import (
     WithdrawalPolicyType,
 )
 from fbf.core.domain.policies.part52_withdrawal import Part52WithdrawalPolicy
+from fbf.core.execution.executor import ResearchExecutor
 from fbf.core.execution.pipeline.simulation import (
     SimulationResult,
     SimulationStatistics,
     SimulationTimeline,
 )
+from fbf.core.execution.pipeline.simulation_context import SimulationContext
 from fbf.core.persistence.studies.sqlite import (
     AllocationPolicyCodec,
     DuplicateStudyError,
@@ -571,6 +574,19 @@ _UNIT_OPTIONS: dict[str, Any] = {
 }
 
 
+_RESULT = SimulationResult(
+    timeline=SimulationTimeline(monthly_results=()),
+    statistics=SimulationStatistics(
+        final_wealth=Money(Decimal("1"), Currency.EUR),
+        max_drawdown=None,
+        success=True,
+        failure_month=None,
+        failure_state=None,
+        months_simulated=_HORIZON,
+    ),
+)
+
+
 def _round_trip_unit(db: Path, unit: PlannedSimulationUnit) -> PlannedSimulationUnit:
     experiment = _experiment()
     repo, experiment_id = _save_and_reopen(db, experiment)
@@ -626,6 +642,43 @@ def test_unit_distinguishes_zero_and_empty_from_absent(tmp_path: Path) -> None:
     )
 
     _assert_same_unit(_round_trip_unit(tmp_path / "u.db", unit), unit)
+
+
+def test_loaded_result_has_the_context_that_was_executed(tmp_path: Path) -> None:
+    """Every ``SimulationContext`` field must match what ``ResearchExecutor`` built."""
+    cohort = CohortSpecification(start_date=_START, id="custom-cohort")
+    unit = replace(_unit(), cohort=cohort, **_UNIT_OPTIONS)
+    # The unit's own horizon must win over the experiment's.
+    experiment = replace(
+        _experiment(), cohorts=(cohort,), horizon_months=_HORIZON + 1
+    )
+    executed = ResearchExecutor(Mock())._create_context_for_unit(experiment, unit)
+    for field in fields(SimulationContext):
+        # A default value here would let a forgotten field pass unnoticed.
+        assert getattr(executed, field.name) != field.default, field.name
+
+    repo, experiment_id = _save_and_reopen(tmp_path / "c.db", experiment)
+    context = _context()
+    plan_id = repo.save_plan(ResearchPlan(experiment, (unit,)), experiment_id, context)
+    attempt = repo.begin_execution(plan_id, 1, context)
+    repo.append_execution_slice(
+        attempt.result_id, attempt.attempt_id, 0, (_RESULT,), context
+    )
+    repo.complete_execution(attempt.result_id, attempt.attempt_id, 1.0)
+
+    result = repo.load_execution_result(plan_id, context)
+    (loaded,) = result.experiment_result.definition.simulation_contexts
+
+    different = [
+        field.name
+        for field in fields(SimulationContext)
+        if field.name not in ("allocation_policy", "withdrawal_policy")
+        and getattr(loaded, field.name) != getattr(executed, field.name)
+    ]
+    assert different == []
+    # Policies come back as data-only carriers, the same ones the plan holds.
+    assert loaded.allocation_policy is result.plan.units[0].allocation_policy
+    assert loaded.withdrawal_policy is result.plan.units[0].withdrawal_policy
 
 
 # ---------------------------------------------------------------------------
@@ -776,17 +829,6 @@ def test_selector_queries_never_invent_a_glidepath_equity_allocation(
             "horizon_years": 1,
         },
     )
-    result = SimulationResult(
-        timeline=SimulationTimeline(monthly_results=()),
-        statistics=SimulationStatistics(
-            final_wealth=Money(Decimal("1"), Currency.EUR),
-            max_drawdown=None,
-            success=True,
-            failure_month=None,
-            failure_state=None,
-            months_simulated=_HORIZON,
-        ),
-    )
     experiment = _experiment()
     repo, experiment_id = _save_and_reopen(tmp_path / "q.db", experiment)
 
@@ -797,7 +839,7 @@ def test_selector_queries_never_invent_a_glidepath_equity_allocation(
         )
         attempt = repo.begin_execution(plan_id, len(units), context)
         repo.append_execution_slice(
-            attempt.result_id, attempt.attempt_id, 0, (result,) * len(units), context
+            attempt.result_id, attempt.attempt_id, 0, (_RESULT,) * len(units), context
         )
         repo.complete_execution(attempt.result_id, attempt.attempt_id, 1.0)
         return attempt.result_id
