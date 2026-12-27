@@ -15,12 +15,19 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, cast
 
+import pytest
+
 from fbf.core.domain.policies import ConstantAllocationPolicy
-from fbf.core.persistence.studies.sqlite import SQLiteRepository
+from fbf.core.persistence.studies.sqlite import (
+    SQLiteRepository,
+    UnsupportedSerializationError,
+)
+from fbf.core.persistence.studies.sqlite.policy_data import (
+    allocation_policy_to_parameters,
+)
 from fbf.core.persistence.studies.sqlite.sqlite_repository import (
     PersistenceReconstructionContext,
     PolicyKind,
-    _fallback_allocation_params,
     _serialize_policy,
 )
 
@@ -31,7 +38,11 @@ _EXPLICIT = ConstantAllocationPolicy(
         "gold": Decimal("0.2"),
     }
 )
-_EXPLICIT_PARAMS = {"allocations": {"bond": "0.3", "equity": "0.5", "gold": "0.2"}}
+_EXPLICIT_PARAMS = {
+    "type": "ConstantAllocationPolicy",
+    "allocations": {"bond": "0.3", "equity": "0.5", "gold": "0.2"},
+}
+_LEGACY_PARAMS = {"type": "ConstantAllocationPolicy", "equity_allocation": "0.7"}
 
 
 def _no_codec_context() -> PersistenceReconstructionContext:
@@ -45,28 +56,26 @@ def _no_codec_context() -> PersistenceReconstructionContext:
 
 class TestFallbackAllocationParams:
     def test_explicit_tuple_allocations(self) -> None:
-        assert _fallback_allocation_params(_EXPLICIT) == _EXPLICIT_PARAMS
+        assert allocation_policy_to_parameters(_EXPLICIT) == _EXPLICIT_PARAMS
 
-    def test_explicit_mapping_allocations(self) -> None:
+    def test_unregistered_policy_with_mapping_allocations_is_rejected(self) -> None:
         class _Policy:
             allocations = {"equity": "0.6", "bond": "0.4"}
             equity_allocation = None
 
-        assert _fallback_allocation_params(_Policy()) == {
-            "allocations": {"equity": "0.6", "bond": "0.4"}
-        }
+        with pytest.raises(UnsupportedSerializationError, match="_Policy"):
+            allocation_policy_to_parameters(_Policy())
 
     def test_legacy_scalar(self) -> None:
         legacy = ConstantAllocationPolicy(Decimal("0.7"))
-        assert _fallback_allocation_params(legacy) == {"equity_allocation": "0.7"}
+        assert allocation_policy_to_parameters(legacy) == _LEGACY_PARAMS
 
-    def test_missing_attributes_defaults(self) -> None:
+    def test_missing_attributes_are_rejected(self) -> None:
         class _Policy:
             pass
 
-        assert _fallback_allocation_params(_Policy()) == {
-            "equity_allocation": "1.0"
-        }
+        with pytest.raises(UnsupportedSerializationError, match="_Policy"):
+            allocation_policy_to_parameters(_Policy())
 
 
 class TestSerializePolicyWithoutCodec:
@@ -85,7 +94,7 @@ class TestSerializePolicyWithoutCodec:
             _no_codec_context(),
         )
         assert policy_type == "AllocationPolicy"
-        assert params == {"equity_allocation": "0.7"}
+        assert params == _LEGACY_PARAMS
 
 
 def _insert_experiment(conn: sqlite3.Connection) -> str:
@@ -131,4 +140,4 @@ class TestSavePolicyFallbackPersistence:
             tmp_path, ConstantAllocationPolicy(Decimal("0.7"))
         )
         assert policy_type == "AllocationPolicy"
-        assert params == {"equity_allocation": "0.7"}
+        assert params == _LEGACY_PARAMS

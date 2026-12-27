@@ -1,4 +1,4 @@
-"""Regression tests for persistence schema v8 and Batch 2 corrections."""
+"""Regression tests for the persistence schema and Batch 2 corrections."""
 
 from __future__ import annotations
 
@@ -244,8 +244,16 @@ def test_execution_result_round_trip_preserves_asset_class_metadata(
 
 
 def test_persisted_policy_codecs_reject_execution() -> None:
-    allocation = AllocationPolicyCodec().load({"equity_allocation": "0.6"})
-    withdrawal = WithdrawalPolicyCodec().load({"withdrawal_rate": "0.04"})
+    allocation = AllocationPolicyCodec().load(
+        {"type": "ConstantAllocationPolicy", "equity_allocation": "0.6"}
+    )
+    withdrawal = WithdrawalPolicyCodec().load(
+        {
+            "type": "FixedRealWithdrawalPolicy",
+            "withdrawal_rate": "0.04",
+            "frequency": "monthly",
+        }
+    )
 
     with pytest.raises(PersistedPolicyNotExecutableError, match="not executable"):
         allocation.decide(cast(Any, None))

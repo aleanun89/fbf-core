@@ -1,4 +1,4 @@
-"""Infrastructure persistence package (schema v8).
+"""Infrastructure persistence package (schema v9).
 
 Public API for the SQLite persistence layer.
 """

@@ -30,11 +30,12 @@ from .errors import (
     ResultsNotFoundError,
     StaleExecutionAttemptError,
     StudyNotFoundError,
-    UnsupportedSerializationError,
 )
 from .policy_data import (
     allocation_policy_from_parameters,
+    allocation_policy_to_parameters,
     withdrawal_policy_from_parameters,
+    withdrawal_policy_to_parameters,
 )
 from .schema import ALL_DDL, SCHEMA_VERSION
 
@@ -123,22 +124,6 @@ def from_canonical_json(data: str) -> dict[str, Any]:
     return result
 
 
-def _fallback_allocation_params(policy: Any) -> dict[str, Any]:
-    """Encode an allocation policy when no registered codec is available.
-
-    Mirrors ``AllocationPolicyCodec.dump``: explicit multi-asset policies
-    serialize their ``allocations`` mapping, while legacy policies serialize
-    the scalar ``equity_allocation``. This prevents an explicit policy (whose
-    ``equity_allocation`` is ``None``) from being written as the string
-    ``"None"``.
-    """
-    allocations = getattr(policy, "allocations", None)
-    if allocations:
-        items = allocations.items() if isinstance(allocations, Mapping) else allocations
-        return {"allocations": {str(asset_id): str(weight) for asset_id, weight in items}}
-    return {"equity_allocation": str(getattr(policy, "equity_allocation", "1.0"))}
-
-
 def _serialize_policy(
     policy: Any,
     policy_kind: PolicyKind,
@@ -146,12 +131,9 @@ def _serialize_policy(
 ) -> tuple[str, dict[str, Any]]:
     """Serialize a policy to ``(policy_type, params_dict)`` for storage.
 
-    Mirrors the serialization logic used by ``SQLiteRepository._save_policy``:
-    a registered codec is tried first, then the standard-policy fallback.
+    A registered codec is tried first, then the built-in policy encoding.
+    Raises ``UnsupportedSerializationError`` for a policy neither can represent.
     """
-    from fbf.core.domain.policies.allocation_policy import AllocationPolicy
-    from fbf.core.domain.policies.withdrawal_policy import WithdrawalPolicy
-
     for (kind, _ptype), codec in context.policy_codecs.items():
         if kind == policy_kind.value:
             try:
@@ -161,18 +143,50 @@ def _serialize_policy(
                 continue
 
     if policy_kind == PolicyKind.ALLOCATION:
-        if isinstance(policy, AllocationPolicy):
-            return "AllocationPolicy", _fallback_allocation_params(policy)
-        raise UnsupportedSerializationError(
-            f"Unsupported allocation policy type: {type(policy).__name__}"
-        )
-    if isinstance(policy, WithdrawalPolicy):
-        return "WithdrawalPolicy", {
-            "withdrawal_rate": str(getattr(policy, "withdrawal_rate", "0.04"))
-        }
-    raise UnsupportedSerializationError(
-        f"Unsupported withdrawal policy type: {type(policy).__name__}"
-    )
+        return "AllocationPolicy", allocation_policy_to_parameters(policy)
+    return "WithdrawalPolicy", withdrawal_policy_to_parameters(policy)
+
+
+def _dataset_fingerprint(dataset: Dataset) -> str:
+    """Return a SHA-256 over every field of every snapshot of *dataset*."""
+    digest = hashlib.sha256(dataset.frequency.encode("utf-8"))
+    for snapshot in dataset:
+        row = [
+            snapshot.date.isoformat(),
+            sorted(
+                [asset.id, asset.name, asset.description, str(level)]
+                for asset, level in snapshot.index_levels.items()
+            ),
+            str(snapshot.inflation),
+            str(snapshot.inflation_cumulative),
+            snapshot.is_ath,
+            snapshot.is_underwater,
+            str(snapshot.running_ath),
+            None if snapshot.cape is None else str(snapshot.cape),
+        ]
+        digest.update(json.dumps(row).encode("utf-8"))
+    return digest.hexdigest()
+
+
+def _money_to_json(value: Money) -> dict[str, str]:
+    return {
+        "amount": serialize_decimal(value.amount),
+        "currency": value.currency.value,
+    }
+
+
+def _money_from_json(data: Mapping[str, str]) -> Money:
+    from fbf.core.domain.model.money import Currency, Money
+
+    return Money(deserialize_decimal(data["amount"]), Currency(data["currency"]))
+
+
+def _optional_decimal_to_text(value: Decimal | None) -> str | None:
+    return None if value is None else serialize_decimal(value)
+
+
+def _optional_decimal_from_text(value: str | None) -> Decimal | None:
+    return None if value is None else Decimal(value)
 
 
 # Fields that determine the actual simulation and therefore MUST match for a
@@ -182,6 +196,7 @@ _DETERMINISTIC_EXPERIMENT_FIELDS = (
     "name",
     "revision",
     "description",
+    "dataset_fingerprint",
     "horizon_months",
     "initial_wealth",
     "initial_wealth_currency",
@@ -230,6 +245,7 @@ def _experiment_snapshot_from_object(
         "name": identity.name,
         "revision": identity.revision,
         "description": experiment.description,
+        "dataset_fingerprint": _dataset_fingerprint(experiment.dataset),
         "horizon_months": experiment.horizon_months,
         "initial_wealth": serialize_decimal(experiment.initial_wealth.amount),
         "initial_wealth_currency": experiment.initial_wealth.currency.value,
@@ -254,7 +270,7 @@ def _experiment_snapshot_from_rows(
         name,
         revision,
         description,
-        dataset_identifier,
+        dataset_fingerprint,
         horizon_months,
         initial_wealth,
         initial_wealth_currency,
@@ -263,6 +279,7 @@ def _experiment_snapshot_from_rows(
         "name": identity.name,
         "revision": identity.revision,
         "description": description,
+        "dataset_fingerprint": dataset_fingerprint,
         "horizon_months": horizon_months,
         "initial_wealth": initial_wealth,
         "initial_wealth_currency": initial_wealth_currency,
@@ -282,7 +299,7 @@ def experiments_semantically_equivalent(
     """Return True if two experiments are deterministically semantically equivalent.
 
     Compares every field that determines the actual simulation — natural
-    identity ``(name, revision)``, description, dataset identifier, horizon,
+    identity ``(name, revision)``, description, dataset fingerprint, horizon,
     initial wealth, serialized allocation/withdrawal policies in index order,
     and cohort start dates. Timestamps, storage UUIDs, and execution outputs
     are intentionally excluded (see ``_NON_DETERMINISTIC_FIELDS_DOC``).
@@ -310,6 +327,7 @@ def experiments_semantically_equivalent(
 if TYPE_CHECKING:
     from fbf.core.domain.model.asset import AssetClass
     from fbf.core.domain.model.dataset import Dataset
+    from fbf.core.domain.model.money import Money
     from fbf.core.execution.pipeline.simulation import SimulationResult
     from fbf.core.execution.result import ResearchExecutionResult
     from fbf.core.study.internal.experiment.definition import ExperimentDefinition
@@ -568,9 +586,9 @@ class SQLiteRepository:
 
         Idempotent logical-deletion restore rule: when an experiment with the
         same natural identity ``(name, revision)`` exists but has been logically
-        deleted, the deleted row is restored **if and only if** the incoming
-        experiment is deterministically semantically equivalent to the stored
-        one (see ``experiments_semantically_equivalent``). If they differ in any
+        deleted, the deleted row and its plans are restored **if and only if** the
+        incoming experiment is deterministically semantically equivalent to the
+        stored one (see ``experiments_semantically_equivalent``). If they differ in any
         deterministic configuration field the restore is refused with
         ``DuplicateStudyError``. An active (non-deleted) duplicate always raises
         ``DuplicateStudyError`` as before.
@@ -605,9 +623,9 @@ class SQLiteRepository:
                     """
                     INSERT INTO experiments (
                         experiment_id, name, revision, description, dataset_identifier,
-                        horizon_months, initial_wealth, initial_wealth_currency,
-                        created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        dataset_fingerprint, horizon_months, initial_wealth,
+                        initial_wealth_currency, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         experiment_id,
@@ -615,6 +633,7 @@ class SQLiteRepository:
                         identity.revision,
                         experiment.description,
                         None,
+                        _dataset_fingerprint(experiment.dataset),
                         experiment.horizon_months,
                         serialize_decimal(experiment.initial_wealth.amount),
                         experiment.initial_wealth.currency.value,
@@ -643,37 +662,36 @@ class SQLiteRepository:
 
     def _stored_experiment_snapshot(
         self,
+        conn: sqlite3.Connection,
         identity: ExperimentIdentity,
         experiment_id: str,
-        context: PersistenceReconstructionContext,
     ) -> dict[str, Any]:
         """Build a deterministic snapshot of a stored experiment from its rows."""
-        with self._connect() as conn:
-            row = conn.execute(
-                """
-                SELECT experiment_id, name, revision, description, dataset_identifier,
-                       horizon_months, initial_wealth, initial_wealth_currency
-                FROM experiments WHERE experiment_id = ?
-                """,
-                (experiment_id,),
-            ).fetchone()
-            if not row:
-                raise StudyNotFoundError(f"Experiment not found: {experiment_id}")
+        row = conn.execute(
+            """
+            SELECT experiment_id, name, revision, description, dataset_fingerprint,
+                   horizon_months, initial_wealth, initial_wealth_currency
+            FROM experiments WHERE experiment_id = ?
+            """,
+            (experiment_id,),
+        ).fetchone()
+        if not row:
+            raise StudyNotFoundError(f"Experiment not found: {experiment_id}")
 
-            allocation_policies = self._load_stored_policy_snapshot(
-                conn, experiment_id, PolicyKind.ALLOCATION
-            )
-            withdrawal_policies = self._load_stored_policy_snapshot(
-                conn, experiment_id, PolicyKind.WITHDRAWAL
-            )
-            cohort_dates = tuple(
-                r[0]
-                for r in conn.execute(
-                    "SELECT start_date FROM cohorts "
-                    "WHERE experiment_id = ? ORDER BY start_date",
-                    (experiment_id,),
-                ).fetchall()
-            )
+        allocation_policies = self._load_stored_policy_snapshot(
+            conn, experiment_id, PolicyKind.ALLOCATION
+        )
+        withdrawal_policies = self._load_stored_policy_snapshot(
+            conn, experiment_id, PolicyKind.WITHDRAWAL
+        )
+        cohort_dates = tuple(
+            r[0]
+            for r in conn.execute(
+                "SELECT start_date FROM cohorts "
+                "WHERE experiment_id = ? ORDER BY start_date",
+                (experiment_id,),
+            ).fetchall()
+        )
         return _experiment_snapshot_from_rows(
             identity,
             row,
@@ -712,24 +730,31 @@ class SQLiteRepository:
 
         Raises ``DuplicateStudyError`` (refusing to restore) when the incoming
         experiment differs from the stored, logically deleted entry in any
-        deterministic field. Restores by clearing ``deleted_at`` and reusing the
-        existing ``experiment_id`` otherwise.
+        deterministic field. Otherwise restores the experiment and its plans by
+        clearing ``deleted_at``, reusing the existing ``experiment_id``. The
+        comparison and both updates share one transaction.
         """
         incoming_snapshot = _experiment_snapshot_from_object(identity, experiment, context)
-        stored_snapshot = self._stored_experiment_snapshot(identity, experiment_id, context)
-        if incoming_snapshot != stored_snapshot:
-            raise DuplicateStudyError(
-                f"A logically deleted experiment exists with name '{identity.name}' and "
-                f"revision '{identity.revision}' but its deterministic configuration "
-                "differs from the entry being persisted. Refusing to restore: the ID alone "
-                "is not evidence of identity. Delete the stale entry or use a new identity."
-            )
-
         with self._connect_immediate() as conn:
+            stored_snapshot = self._stored_experiment_snapshot(
+                conn, identity, experiment_id
+            )
+            if incoming_snapshot != stored_snapshot:
+                raise DuplicateStudyError(
+                    f"A logically deleted experiment exists with name '{identity.name}' "
+                    f"and revision '{identity.revision}' but its deterministic "
+                    "configuration differs from the entry being persisted. Refusing to "
+                    "restore: the ID alone is not evidence of identity. Delete the stale "
+                    "entry or use a new identity."
+                )
             conn.execute(
                 "UPDATE experiments SET deleted_at = NULL, updated_at = ? "
                 "WHERE experiment_id = ?",
                 (utc_now_iso(), experiment_id),
+            )
+            conn.execute(
+                "UPDATE research_plans SET deleted_at = NULL WHERE experiment_id = ?",
+                (experiment_id,),
             )
 
     def logical_delete_experiment(self, identity: ExperimentIdentity) -> None:
@@ -849,14 +874,6 @@ class SQLiteRepository:
         Verifies plan belongs to the experiment and is exactly reconstructed.
         """
         validate_context(context)
-
-        if any(
-            unit.external_cash_flow_schedule is not None for unit in plan.units
-        ):
-            raise UnsupportedSerializationError(
-                "Research plans with external cash-flow schedules cannot be "
-                "persisted; the plan schema does not represent them."
-            )
 
         # Verify experiment exists
         self.load_experiment(experiment_id, context)
@@ -2169,48 +2186,10 @@ class SQLiteRepository:
     ) -> str:
         """Save a single policy with its typed parameters.
 
-        Implements Section 12.1-12.2: Uses registered PolicyCodecs for serialization.
-        If no matching codec is found, falls back to direct serialization for
-        standard allocation/withdrawal policies.
+        Implements Section 12.1-12.2. See ``_serialize_policy``.
         """
-        from fbf.core.domain.policies.allocation_policy import AllocationPolicy
-        from fbf.core.domain.policies.withdrawal_policy import WithdrawalPolicy
-
-        codec_params = None
-        policy_type = None
-
-        # Try to find a matching codec in context
-        for (kind, _ptype), codec in context.policy_codecs.items():
-            if kind == policy_kind.value:
-                try:
-                    candidate = codec.dump(policy)
-                    codec_params = dict(candidate)
-                    policy_type = codec.policy_type
-                    break
-                except (TypeError, ValueError):
-                    continue
-
-        # Fallback for standard policies if no codec matched
-        if codec_params is None:
-            if policy_kind == PolicyKind.ALLOCATION:
-                if isinstance(policy, AllocationPolicy):
-                    codec_params = _fallback_allocation_params(policy)
-                    policy_type = "AllocationPolicy"
-                else:
-                    raise UnsupportedSerializationError(
-                        f"Unsupported allocation policy type: {type(policy).__name__}"
-                    )
-            else:
-                if isinstance(policy, WithdrawalPolicy):
-                    rate = str(getattr(policy, 'withdrawal_rate', '0.04'))
-                    codec_params = {"withdrawal_rate": rate}
-                    policy_type = "WithdrawalPolicy"
-                else:
-                    raise UnsupportedSerializationError(
-                        f"Unsupported withdrawal policy type: {type(policy).__name__}"
-                    )
-
-        params_json = to_canonical_json(codec_params)
+        policy_type, params = _serialize_policy(policy, policy_kind, context)
+        params_json = to_canonical_json(params)
         params_hash = generate_hash(params_json)
 
         # Check if policy already exists (Section 12.2: uniqueness by type + hash)
@@ -2404,17 +2383,28 @@ class SQLiteRepository:
         cohort_id = self._get_or_create_cohort_id(conn, experiment_id, unit.cohort)
 
         # Save unit metadata
-        fvt = unit.final_value_target
-        final_value_target_str = serialize_decimal(fvt) if fvt is not None else None
         withdrawal_base = unit.withdrawal_base
         withdrawal_base_json = (
+            to_canonical_json(_money_to_json(withdrawal_base))
+            if withdrawal_base is not None
+            else None
+        )
+        cash_flow = unit.external_cash_flow_schedule
+        external_cash_flow_json = (
             to_canonical_json(
                 {
-                    "amount": serialize_decimal(withdrawal_base.amount),
-                    "currency": withdrawal_base.currency.value,
+                    "start_period": cash_flow.start_period,
+                    "end_period": cash_flow.end_period,
+                    "monthly_amount": _money_to_json(cash_flow.monthly_amount),
+                    "horizon_transitions": cash_flow.horizon_transitions,
                 }
             )
-            if withdrawal_base is not None
+            if cash_flow is not None
+            else None
+        )
+        interest_rate_schedule_json = (
+            json.dumps([serialize_decimal(rate) for rate in unit.interest_rate_schedule])
+            if unit.interest_rate_schedule is not None
             else None
         )
         dataset_start_date = unit.dataset.start_date.isoformat()
@@ -2430,9 +2420,11 @@ class SQLiteRepository:
             INSERT INTO planned_units (
                 unit_id, plan_id, unit_index, cohort_id, param_config_id,
                 allocation_policy_id, withdrawal_policy_id, initial_portfolio_json,
-                final_value_target, withdrawal_base_json, dataset_start_date,
-                horizon_months
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                final_value_target, withdrawal_base_json, external_cash_flow_json,
+                interest_rate, interest_rate_schedule_json, ltv_limit,
+                ltv_enforcement, loan_draw_rate, expense_ratio,
+                debt_interest_rate_is_real, dataset_start_date, horizon_months
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 unit_id,
@@ -2453,8 +2445,16 @@ class SQLiteRepository:
                         ]
                     }
                 ),
-                final_value_target_str,
+                _optional_decimal_to_text(unit.final_value_target),
                 withdrawal_base_json,
+                external_cash_flow_json,
+                _optional_decimal_to_text(unit.interest_rate),
+                interest_rate_schedule_json,
+                _optional_decimal_to_text(unit.ltv_limit),
+                int(unit.ltv_enforcement),
+                _optional_decimal_to_text(unit.loan_draw_rate),
+                _optional_decimal_to_text(unit.expense_ratio),
+                int(unit.debt_interest_rate_is_real),
                 dataset_start_date,
                 horizon_months,
             ),
@@ -2548,7 +2548,10 @@ class SQLiteRepository:
             """
             SELECT unit_index, cohort_id, param_config_id, allocation_policy_id,
                    withdrawal_policy_id, initial_portfolio_json, final_value_target,
-                   withdrawal_base_json, dataset_start_date, horizon_months
+                   withdrawal_base_json, external_cash_flow_json, interest_rate,
+                   interest_rate_schedule_json, ltv_limit, ltv_enforcement,
+                   loan_draw_rate, expense_ratio, debt_interest_rate_is_real,
+                   dataset_start_date, horizon_months
             FROM planned_units
             WHERE plan_id = ?
             ORDER BY unit_index
@@ -2567,12 +2570,18 @@ class SQLiteRepository:
             initial_portfolio_json,
             final_value_target_raw,
             withdrawal_base_raw,
+            external_cash_flow_raw,
+            interest_rate_raw,
+            interest_rate_schedule_raw,
+            ltv_limit_raw,
+            ltv_enforcement_raw,
+            loan_draw_rate_raw,
+            expense_ratio_raw,
+            debt_interest_rate_is_real_raw,
             dataset_start_raw,
             horizon_months_raw,
         ) in rows:
-            from decimal import Decimal
-
-            from fbf.core.domain.model.money import Currency, Money
+            from fbf.core.domain.model.cash_flow import ExternalCashFlowSchedule
             from fbf.core.study.plan import PlannedSimulationUnit
 
             cohort = self._load_cohort_by_id(conn, cohort_id)
@@ -2580,13 +2589,24 @@ class SQLiteRepository:
             allocation_policy = self._load_allocation_policy(conn, allocation_policy_id, context)
             withdrawal_policy = self._load_withdrawal_policy(conn, withdrawal_policy_id, context)
             portfolio = self._load_portfolio(conn, initial_portfolio_json)
-            final_value_target = Decimal(final_value_target_raw) if final_value_target_raw else None
             withdrawal_base = None
             if withdrawal_base_raw:
-                raw = from_canonical_json(withdrawal_base_raw)
-                withdrawal_base = Money(
-                    deserialize_decimal(raw["amount"]),
-                    Currency(raw["currency"]),
+                withdrawal_base = _money_from_json(
+                    from_canonical_json(withdrawal_base_raw)
+                )
+            external_cash_flow_schedule = None
+            if external_cash_flow_raw:
+                raw = from_canonical_json(external_cash_flow_raw)
+                external_cash_flow_schedule = ExternalCashFlowSchedule(
+                    start_period=raw["start_period"],
+                    end_period=raw["end_period"],
+                    monthly_amount=_money_from_json(raw["monthly_amount"]),
+                    horizon_transitions=raw["horizon_transitions"],
+                )
+            interest_rate_schedule = None
+            if interest_rate_schedule_raw is not None:
+                interest_rate_schedule = tuple(
+                    Decimal(rate) for rate in json.loads(interest_rate_schedule_raw)
                 )
 
             dataset_start = _date.fromisoformat(str(dataset_start_raw))
@@ -2607,8 +2627,18 @@ class SQLiteRepository:
                     initial_portfolio=portfolio,
                     dataset=unit_dataset,
                     horizon_months=horizon_months,
-                    final_value_target=final_value_target,
+                    final_value_target=_optional_decimal_from_text(
+                        final_value_target_raw
+                    ),
                     withdrawal_base=withdrawal_base,
+                    external_cash_flow_schedule=external_cash_flow_schedule,
+                    interest_rate=_optional_decimal_from_text(interest_rate_raw),
+                    interest_rate_schedule=interest_rate_schedule,
+                    ltv_limit=_optional_decimal_from_text(ltv_limit_raw),
+                    ltv_enforcement=bool(ltv_enforcement_raw),
+                    loan_draw_rate=_optional_decimal_from_text(loan_draw_rate_raw),
+                    expense_ratio=_optional_decimal_from_text(expense_ratio_raw),
+                    debt_interest_rate_is_real=bool(debt_interest_rate_is_real_raw),
                 )
             )
 
