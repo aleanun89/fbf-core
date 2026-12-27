@@ -20,9 +20,10 @@ from fbf.core.domain.model.dataset import Dataset
 from fbf.core.domain.model.market_snapshot import MarketSnapshot
 from fbf.core.domain.model.money import Currency, Money
 from fbf.core.domain.model.portfolio import AssetHolding, Portfolio
-from fbf.core.domain.policies.allocation_policy import AllocationPolicy
-from fbf.core.domain.policies.decisions import AllocationDecision, WithdrawalDecision
-from fbf.core.domain.policies.withdrawal_policy import WithdrawalPolicy
+from fbf.core.domain.policies import (
+    ConstantAllocationPolicy,
+    FixedRealWithdrawalPolicy,
+)
 from fbf.core.persistence.studies.sqlite import (
     create_persistence_context,
 )
@@ -73,42 +74,6 @@ def _make_dataset(num_months: int, start_year: int = 1871) -> Dataset:
             month = 1
             year += 1
     return Dataset(snapshots=snapshots, frequency="monthly")
-
-
-# ---------------------------------------------------------------------------
-# Policy stubs for integration fixtures
-# ---------------------------------------------------------------------------
-
-
-class _IntegrationAllocationPolicy(AllocationPolicy):
-    def __init__(self, equity_allocation: Decimal = Decimal("0.75")) -> None:
-        self.equity_allocation = equity_allocation
-
-    def decide(self, context: object) -> AllocationDecision:
-        from fbf.core.domain.model.allocation import AllocationTarget
-        equity = AssetClass(id="equity", name="Equity", description="")
-        bond = AssetClass(id="bond", name="Bond", description="")
-        return AllocationDecision(
-            reason="integration_allocation",
-            allocation_target=AllocationTarget(weights={
-                equity: self.equity_allocation,
-                bond: Decimal("1") - self.equity_allocation,
-            }),
-        )
-
-
-class _IntegrationWithdrawalPolicy(WithdrawalPolicy):
-    def __init__(self, withdrawal_rate: Decimal = Decimal("0.04")) -> None:
-        self.withdrawal_rate = withdrawal_rate
-
-    def decide(self, context: object) -> WithdrawalDecision:
-        total = Decimal("1000000")
-        monthly = total * self.withdrawal_rate / Decimal("12")
-        return WithdrawalDecision(
-            reason="integration_withdrawal",
-            nominal_amount=Money(monthly, Currency.EUR),
-            real_amount=Money(monthly, Currency.EUR),
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -170,8 +135,8 @@ def sample_experiment(sample_dataset: Dataset) -> ExperimentDefinition:
             CohortSpecification(start_date=date(2000, 1, 1)),
             CohortSpecification(start_date=date(2000, 2, 1)),
         ),
-        allocation_policies=(_IntegrationAllocationPolicy(),),
-        withdrawal_policies=(_IntegrationWithdrawalPolicy(),),
+        allocation_policies=(ConstantAllocationPolicy(Decimal("0.75")),),
+        withdrawal_policies=(FixedRealWithdrawalPolicy(Decimal("0.04")),),
     )
 
 
@@ -182,8 +147,8 @@ def sample_plan(sample_experiment: ExperimentDefinition) -> ResearchPlan:
     unit1 = PlannedSimulationUnit(
         cohort=CohortSpecification(start_date=date(2000, 1, 1)),
         parameter_config=ParameterConfiguration(values={"withdrawal_rate": 0.04}),
-        allocation_policy=_IntegrationAllocationPolicy(),
-        withdrawal_policy=_IntegrationWithdrawalPolicy(),
+        allocation_policy=ConstantAllocationPolicy(Decimal("0.75")),
+        withdrawal_policy=FixedRealWithdrawalPolicy(Decimal("0.04")),
         initial_portfolio=Portfolio(
             holdings=(AssetHolding(asset_class=_INTEGRATION_ASSET, units=Decimal("1000")),)
         ),
@@ -192,8 +157,8 @@ def sample_plan(sample_experiment: ExperimentDefinition) -> ResearchPlan:
     unit2 = PlannedSimulationUnit(
         cohort=CohortSpecification(start_date=date(2000, 2, 1)),
         parameter_config=ParameterConfiguration(values={"withdrawal_rate": 0.04}),
-        allocation_policy=_IntegrationAllocationPolicy(),
-        withdrawal_policy=_IntegrationWithdrawalPolicy(),
+        allocation_policy=ConstantAllocationPolicy(Decimal("0.75")),
+        withdrawal_policy=FixedRealWithdrawalPolicy(Decimal("0.04")),
         initial_portfolio=Portfolio(
             holdings=(AssetHolding(asset_class=_INTEGRATION_ASSET, units=Decimal("1000")),)
         ),

@@ -15,12 +15,12 @@ from pathlib import Path
 
 from fbf.core.domain.model.asset import AssetClass
 from fbf.core.domain.model.dataset import Dataset
-from fbf.core.domain.model.decision_context import DecisionContext
 from fbf.core.domain.model.market_snapshot import MarketSnapshot
 from fbf.core.domain.model.money import Currency, Money
-from fbf.core.domain.policies.allocation_policy import AllocationPolicy
-from fbf.core.domain.policies.decisions import AllocationDecision, WithdrawalDecision
-from fbf.core.domain.policies.withdrawal_policy import WithdrawalPolicy
+from fbf.core.domain.policies import (
+    ConstantAllocationPolicy,
+    FixedRealWithdrawalPolicy,
+)
 from fbf.core.persistence.studies.sqlite.context import create_persistence_context
 from fbf.core.persistence.studies.sqlite.sqlite_repository import (
     ExperimentIdentity,
@@ -60,18 +60,6 @@ def _make_dummy_dataset(num_snapshots: int = 12) -> Dataset:
 
 
 def _make_experiment_def(dataset: Dataset, name: str = "test_exp") -> ExperimentDefinition:
-    class _DummyAlloc(AllocationPolicy):
-        equity_allocation = "1.0"
-
-        def decide(self, context: DecisionContext) -> AllocationDecision:
-            raise NotImplementedError
-
-    class _DummyWithdraw(WithdrawalPolicy):
-        withdrawal_rate = "0.04"
-
-        def decide(self, context: DecisionContext) -> WithdrawalDecision:
-            raise NotImplementedError
-
     return ExperimentDefinition(
         name=name,
         description="Test experiment description",
@@ -79,8 +67,8 @@ def _make_experiment_def(dataset: Dataset, name: str = "test_exp") -> Experiment
         horizon_months=12,
         initial_wealth=Money(Decimal("1000000"), Currency.EUR),
         cohorts=(CohortSpecification(start_date=date(2000, 1, 1)),),
-        allocation_policies=(_DummyAlloc(),),
-        withdrawal_policies=(_DummyWithdraw(),),
+        allocation_policies=(ConstantAllocationPolicy(Decimal("1.0")),),
+        withdrawal_policies=(FixedRealWithdrawalPolicy(Decimal("0.04")),),
     )
 
 
