@@ -1,9 +1,8 @@
 """Schema compatibility tests for the SQLite persistence layer.
 
-Schema version 8 persists AssetClass metadata as normalized rows and
-WithdrawalDecision as a structured payload. Databases created by older schema
-versions are rejected rather than migrated because their payload format cannot
-be reconstructed safely.
+Schema version 9 persists every policy parameter and plan-unit field. Databases
+created by older schema versions are rejected rather than migrated because the
+parameters they dropped cannot be reconstructed.
 """
 
 from __future__ import annotations
@@ -99,6 +98,16 @@ def test_v7_database_is_rejected(tmp_path: Path) -> None:
     assert _schema_version(db_path) == 7
 
     with pytest.raises(CorruptedDatabaseError, match="version 7"):
+        SQLiteRepository(str(db_path))
+
+
+def test_v8_database_is_rejected(tmp_path: Path) -> None:
+    db_path = tmp_path / "legacy_v8.db"
+    SQLiteRepository(str(db_path))
+    _set_schema_version(db_path, 8)
+    assert _schema_version(db_path) == 8
+
+    with pytest.raises(CorruptedDatabaseError, match="version 8"):
         SQLiteRepository(str(db_path))
 
 

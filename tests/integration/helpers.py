@@ -10,15 +10,15 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
-from fbf.core.domain.model.allocation import AllocationTarget
 from fbf.core.domain.model.asset import AssetClass
 from fbf.core.domain.model.dataset import Dataset
 from fbf.core.domain.model.market_snapshot import MarketSnapshot
 from fbf.core.domain.model.money import Currency, Money
 from fbf.core.domain.model.portfolio import AssetHolding, Portfolio
-from fbf.core.domain.policies.allocation_policy import AllocationPolicy
-from fbf.core.domain.policies.decisions import AllocationDecision, WithdrawalDecision
-from fbf.core.domain.policies.withdrawal_policy import WithdrawalPolicy
+from fbf.core.domain.policies import (
+    ConstantAllocationPolicy,
+    FixedRealWithdrawalPolicy,
+)
 from fbf.core.execution.pipeline.simulation import (
     ExperimentRun,
     SimulationResult,
@@ -73,41 +73,6 @@ def make_dataset(num_months: int = 500, start_year: int = 1871) -> Dataset:
 
 
 # ---------------------------------------------------------------------------
-# Policy stubs
-# ---------------------------------------------------------------------------
-
-
-class HelperAllocationPolicy(AllocationPolicy):
-    def __init__(self, equity_allocation: Decimal = Decimal("0.75")) -> None:
-        self.equity_allocation = equity_allocation
-
-    def decide(self, context: object) -> AllocationDecision:
-        equity = AssetClass(id="equity", name="Equity", description="")
-        bond = AssetClass(id="bond", name="Bond", description="")
-        return AllocationDecision(
-            reason="helper_allocation",
-            allocation_target=AllocationTarget(weights={
-                equity: self.equity_allocation,
-                bond: Decimal("1") - self.equity_allocation,
-            }),
-        )
-
-
-class HelperWithdrawalPolicy(WithdrawalPolicy):
-    def __init__(self, withdrawal_rate: Decimal = Decimal("0.04")) -> None:
-        self.withdrawal_rate = withdrawal_rate
-
-    def decide(self, context: object) -> WithdrawalDecision:
-        total = Decimal("1000000")
-        monthly = total * self.withdrawal_rate / Decimal("12")
-        return WithdrawalDecision(
-            reason="helper_withdrawal",
-            nominal_amount=Money(monthly, Currency.EUR),
-            real_amount=Money(monthly, Currency.EUR),
-        )
-
-
-# ---------------------------------------------------------------------------
 # Domain object factories
 # ---------------------------------------------------------------------------
 
@@ -131,8 +96,8 @@ def make_experiment(
         cohorts=(
             CohortSpecification(start_date=date(2000, 1, 1)),
         ),
-        allocation_policies=(HelperAllocationPolicy(),),
-        withdrawal_policies=(HelperWithdrawalPolicy(),),
+        allocation_policies=(ConstantAllocationPolicy(Decimal("0.75")),),
+        withdrawal_policies=(FixedRealWithdrawalPolicy(Decimal("0.04")),),
     )
 
 
@@ -152,8 +117,8 @@ def make_plan(
                 parameter_config=ParameterConfiguration(
                     values={"withdrawal_rate": 0.04}
                 ),
-                allocation_policy=HelperAllocationPolicy(),
-                withdrawal_policy=HelperWithdrawalPolicy(),
+                allocation_policy=ConstantAllocationPolicy(Decimal("0.75")),
+                withdrawal_policy=FixedRealWithdrawalPolicy(Decimal("0.04")),
                 initial_portfolio=Portfolio(
                     holdings=(
                         AssetHolding(

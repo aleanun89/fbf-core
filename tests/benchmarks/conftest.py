@@ -19,9 +19,10 @@ from fbf.core.domain.model.dataset import Dataset
 from fbf.core.domain.model.market_snapshot import MarketSnapshot
 from fbf.core.domain.model.money import Currency, Money
 from fbf.core.domain.model.portfolio import AssetHolding, Portfolio
-from fbf.core.domain.policies.allocation_policy import AllocationPolicy
-from fbf.core.domain.policies.decisions import AllocationDecision, WithdrawalDecision
-from fbf.core.domain.policies.withdrawal_policy import WithdrawalPolicy
+from fbf.core.domain.policies import (
+    ConstantAllocationPolicy,
+    FixedRealWithdrawalPolicy,
+)
 from fbf.core.persistence.studies.sqlite import (
     PersistenceReconstructionContext,
     SimulationResultCodec,
@@ -73,45 +74,6 @@ def make_benchmark_dataset(num_months: int, version: str = "BENCHMARK_v1") -> Da
 
 
 # ---------------------------------------------------------------------------
-# Policy stubs (identical semantics to integration helpers)
-# ---------------------------------------------------------------------------
-
-
-class BenchmarkAllocationPolicy(AllocationPolicy):
-    def __init__(self, equity_allocation: Decimal = Decimal("0.75")) -> None:
-        self.equity_allocation = equity_allocation
-
-    def decide(self, context: object) -> AllocationDecision:
-        from fbf.core.domain.model.allocation import AllocationTarget
-
-        equity = AssetClass(id="equity", name="Equity", description="")
-        bond = AssetClass(id="bond", name="Bond", description="")
-        return AllocationDecision(
-            reason="benchmark_allocation",
-            allocation_target=AllocationTarget(
-                weights={
-                    equity: self.equity_allocation,
-                    bond: Decimal("1") - self.equity_allocation,
-                }
-            ),
-        )
-
-
-class BenchmarkWithdrawalPolicy(WithdrawalPolicy):
-    def __init__(self, withdrawal_rate: Decimal = Decimal("0.04")) -> None:
-        self.withdrawal_rate = withdrawal_rate
-
-    def decide(self, context: object) -> WithdrawalDecision:
-        total = Decimal("1000000")
-        monthly = total * self.withdrawal_rate / Decimal("12")
-        return WithdrawalDecision(
-            reason="benchmark_withdrawal",
-            nominal_amount=Money(monthly, Currency.EUR),
-            real_amount=Money(monthly, Currency.EUR),
-        )
-
-
-# ---------------------------------------------------------------------------
 # Plan factory
 # ---------------------------------------------------------------------------
 
@@ -133,15 +95,15 @@ def make_benchmark_plan(
             CohortSpecification(start_date=date(2000, 1 + i, 1))
             for i in range(min(num_units, 12))
         ),
-        allocation_policies=(BenchmarkAllocationPolicy(),),
-        withdrawal_policies=(BenchmarkWithdrawalPolicy(),),
+        allocation_policies=(ConstantAllocationPolicy(Decimal("0.75")),),
+        withdrawal_policies=(FixedRealWithdrawalPolicy(Decimal("0.04")),),
     )
     units = tuple(
         PlannedSimulationUnit(
             cohort=CohortSpecification(start_date=date(2000, 1 + i, 1)),
             parameter_config=ParameterConfiguration(values={"withdrawal_rate": 0.04}),
-            allocation_policy=BenchmarkAllocationPolicy(),
-            withdrawal_policy=BenchmarkWithdrawalPolicy(),
+            allocation_policy=ConstantAllocationPolicy(Decimal("0.75")),
+            withdrawal_policy=FixedRealWithdrawalPolicy(Decimal("0.04")),
             initial_portfolio=Portfolio(
                 holdings=(
                     AssetHolding(asset_class=BENCHMARK_ASSET, units=Decimal("1000")),

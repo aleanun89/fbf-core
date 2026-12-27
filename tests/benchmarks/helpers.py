@@ -43,8 +43,6 @@ def make_simulation_result(
 
 def make_execution_result(plan: ResearchPlan) -> ResearchExecutionResult:
     """Create a synthetic execution result matching the plan structure."""
-    from .conftest import BenchmarkAllocationPolicy, BenchmarkWithdrawalPolicy
-
     sim_contexts = tuple(
         SimulationContext(
             experiment_name=plan.experiment_definition.name,
@@ -54,8 +52,8 @@ def make_execution_result(plan: ResearchPlan) -> ResearchExecutionResult:
             initial_wealth=plan.experiment_definition.initial_wealth,
             initial_portfolio=unit.initial_portfolio,
             dataset=plan.experiment_definition.dataset,
-            allocation_policy=BenchmarkAllocationPolicy(),
-            withdrawal_policy=BenchmarkWithdrawalPolicy(),
+            allocation_policy=unit.allocation_policy,
+            withdrawal_policy=unit.withdrawal_policy,
         )
         for unit in plan.units
     )

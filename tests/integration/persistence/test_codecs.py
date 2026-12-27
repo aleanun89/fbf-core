@@ -22,15 +22,16 @@ from typing import Any
 
 import pytest
 
-from fbf.core.domain.model.allocation import AllocationTarget
 from fbf.core.domain.model.asset import AssetClass
 from fbf.core.domain.model.dataset import Dataset
 from fbf.core.domain.model.market_snapshot import MarketSnapshot
 from fbf.core.domain.model.money import Currency, Money
 from fbf.core.domain.model.portfolio import AssetHolding, Portfolio
-from fbf.core.domain.policies.allocation_policy import AllocationPolicy
-from fbf.core.domain.policies.decisions import AllocationDecision, WithdrawalDecision
-from fbf.core.domain.policies.withdrawal_policy import WithdrawalPolicy
+from fbf.core.domain.policies import (
+    ConstantAllocationPolicy,
+    FixedRealWithdrawalPolicy,
+)
+from fbf.core.domain.policies.decisions import WithdrawalDecision
 from fbf.core.execution.pipeline.simulation import (
     SimulationResult,
     SimulationStatistics,
@@ -41,6 +42,7 @@ from fbf.core.persistence.studies.sqlite import (
     CanonicalDatasetLoader,
     PersistenceReconstructionContext,
     SimulationResultCodec,
+    UnsupportedSerializationError,
     WithdrawalPolicyCodec,
 )
 from fbf.core.persistence.studies.sqlite.codecs import (
@@ -77,38 +79,6 @@ def _make_shared_dataset() -> Dataset:
 
 
 _TEST_DATASET: Dataset = _make_shared_dataset()
-
-
-# ---------------------------------------------------------------------------
-# Test policies
-# ---------------------------------------------------------------------------
-
-
-class _TestAllocationPolicy(AllocationPolicy):
-    """Allocation policy with a configurable equity_allocation."""
-
-    def __init__(self, equity_allocation: str = "0.75") -> None:
-        self.equity_allocation = equity_allocation
-
-    def decide(self, context: object) -> AllocationDecision:
-        return AllocationDecision(
-            reason="test",
-            allocation_target=AllocationTarget(weights={}),
-        )
-
-
-class _TestWithdrawalPolicy(WithdrawalPolicy):
-    """Withdrawal policy with a configurable withdrawal_rate."""
-
-    def __init__(self, withdrawal_rate: str = "0.04") -> None:
-        self.withdrawal_rate = withdrawal_rate
-
-    def decide(self, context: object) -> WithdrawalDecision:
-        return WithdrawalDecision(
-            reason="test",
-            nominal_amount=Money(Decimal("1000"), Currency.EUR),
-            real_amount=Money(Decimal("1000"), Currency.EUR),
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -166,48 +136,48 @@ class TestAllocationPolicyCodec:
 
     def test_dump_returns_mapping_with_equity_allocation(self) -> None:
         codec = AllocationPolicyCodec()
-        policy = _TestAllocationPolicy(equity_allocation="0.75")
+        policy = ConstantAllocationPolicy(Decimal("0.75"))
         result = codec.dump(policy)
         assert isinstance(result, Mapping)
         assert result["equity_allocation"] == "0.75"
 
-    def test_dump_default_equity_when_missing(self) -> None:
+    def test_dump_rejects_unsupported_policy(self) -> None:
         codec = AllocationPolicyCodec()
 
         class MinimalPolicy:
             pass
 
-        result = codec.dump(MinimalPolicy())
-        assert result["equity_allocation"] == "1.0"
+        with pytest.raises(UnsupportedSerializationError, match="MinimalPolicy"):
+            codec.dump(MinimalPolicy())
 
     def test_load_returns_concrete_policy(self) -> None:
         codec = AllocationPolicyCodec()
-        policy = codec.load({"equity_allocation": "0.60"})
+        policy = codec.load(
+            {"type": "ConstantAllocationPolicy", "equity_allocation": "0.60"}
+        )
         assert isinstance(policy, _ConcreteAllocationPolicy)
         assert policy.equity_allocation == "0.60"
 
-    def test_load_default_equity_when_missing(self) -> None:
+    def test_load_rejects_missing_parameters(self) -> None:
         codec = AllocationPolicyCodec()
-        policy = codec.load({})
-        assert policy.equity_allocation == "1.0"
+        with pytest.raises(UnsupportedSerializationError):
+            codec.load({})
 
     def test_round_trip_preserves_equity_allocation(self) -> None:
         codec = AllocationPolicyCodec()
-        original = _TestAllocationPolicy(equity_allocation="0.85")
+        original = ConstantAllocationPolicy(Decimal("0.85"))
         dumped = codec.dump(original)
         loaded = codec.load(dumped)
         assert loaded.equity_allocation == "0.85"
 
     def test_round_trip_produces_isinstance_equivalent(self) -> None:
         codec = AllocationPolicyCodec()
-        original = _TestAllocationPolicy()
+        original = ConstantAllocationPolicy(Decimal("0.75"))
         dumped = codec.dump(original)
         loaded = codec.load(dumped)
         assert isinstance(loaded, _ConcreteAllocationPolicy)
 
     def test_dump_explicit_allocations(self) -> None:
-        from fbf.core.domain.policies import ConstantAllocationPolicy
-
         codec = AllocationPolicyCodec()
         policy = ConstantAllocationPolicy(
             allocations={
@@ -218,21 +188,23 @@ class TestAllocationPolicyCodec:
         )
         dumped = codec.dump(policy)
         assert dumped == {
-            "allocations": {"bond": "0.3", "equity": "0.5", "gold": "0.2"}
+            "type": "ConstantAllocationPolicy",
+            "allocations": {"bond": "0.3", "equity": "0.5", "gold": "0.2"},
         }
 
     def test_load_explicit_allocations(self) -> None:
         codec = AllocationPolicyCodec()
         policy = codec.load(
-            {"allocations": {"equity": "0.6", "bond": "0.4"}}
+            {
+                "type": "ConstantAllocationPolicy",
+                "allocations": {"equity": "0.6", "bond": "0.4"},
+            }
         )
         assert isinstance(policy, _ConcreteAllocationPolicy)
         assert policy.allocations == {"equity": "0.6", "bond": "0.4"}
         assert policy.equity_allocation is None
 
     def test_round_trip_explicit_allocations(self) -> None:
-        from fbf.core.domain.policies import ConstantAllocationPolicy
-
         codec = AllocationPolicyCodec()
         original = ConstantAllocationPolicy(
             allocations={
@@ -249,11 +221,12 @@ class TestAllocationPolicyCodec:
         }
 
     def test_legacy_policy_emits_equity_allocation(self) -> None:
-        from fbf.core.domain.policies import ConstantAllocationPolicy
-
         codec = AllocationPolicyCodec()
         dumped = codec.dump(ConstantAllocationPolicy(Decimal("0.7")))
-        assert dumped == {"equity_allocation": "0.7"}
+        assert dumped == {
+            "type": "ConstantAllocationPolicy",
+            "equity_allocation": "0.7",
+        }
 
 
 class TestWithdrawalPolicyCodec:
@@ -264,41 +237,47 @@ class TestWithdrawalPolicyCodec:
 
     def test_dump_returns_mapping_with_withdrawal_rate(self) -> None:
         codec = WithdrawalPolicyCodec()
-        policy = _TestWithdrawalPolicy(withdrawal_rate="0.03")
+        policy = FixedRealWithdrawalPolicy(Decimal("0.03"))
         result = codec.dump(policy)
         assert isinstance(result, Mapping)
         assert result["withdrawal_rate"] == "0.03"
 
-    def test_dump_default_rate_when_missing(self) -> None:
+    def test_dump_rejects_unsupported_policy(self) -> None:
         codec = WithdrawalPolicyCodec()
 
         class MinimalPolicy:
             pass
 
-        result = codec.dump(MinimalPolicy())
-        assert result["withdrawal_rate"] == "0.04"
+        with pytest.raises(UnsupportedSerializationError, match="MinimalPolicy"):
+            codec.dump(MinimalPolicy())
 
     def test_load_returns_concrete_policy(self) -> None:
         codec = WithdrawalPolicyCodec()
-        policy = codec.load({"withdrawal_rate": "0.05"})
+        policy = codec.load(
+            {
+                "type": "FixedRealWithdrawalPolicy",
+                "withdrawal_rate": "0.05",
+                "frequency": "monthly",
+            }
+        )
         assert isinstance(policy, _ConcreteWithdrawalPolicy)
         assert policy.withdrawal_rate == "0.05"
 
-    def test_load_default_rate_when_missing(self) -> None:
+    def test_load_rejects_missing_parameters(self) -> None:
         codec = WithdrawalPolicyCodec()
-        policy = codec.load({})
-        assert policy.withdrawal_rate == "0.04"
+        with pytest.raises(UnsupportedSerializationError):
+            codec.load({})
 
     def test_round_trip_preserves_withdrawal_rate(self) -> None:
         codec = WithdrawalPolicyCodec()
-        original = _TestWithdrawalPolicy(withdrawal_rate="0.035")
+        original = FixedRealWithdrawalPolicy(Decimal("0.035"))
         dumped = codec.dump(original)
         loaded = codec.load(dumped)
         assert loaded.withdrawal_rate == "0.035"
 
     def test_round_trip_produces_isinstance_equivalent(self) -> None:
         codec = WithdrawalPolicyCodec()
-        original = _TestWithdrawalPolicy()
+        original = FixedRealWithdrawalPolicy(Decimal("0.04"))
         dumped = codec.dump(original)
         loaded = codec.load(dumped)
         assert isinstance(loaded, _ConcreteWithdrawalPolicy)
@@ -799,8 +778,8 @@ def _make_experiment(dataset: Dataset, name: str = "codec-test-exp") -> Any:
         cohorts=(
             CohortSpecification(start_date=date(2000, 1, 1)),
         ),
-        allocation_policies=(_TestAllocationPolicy(),),
-        withdrawal_policies=(_TestWithdrawalPolicy(),),
+        allocation_policies=(ConstantAllocationPolicy(Decimal("0.75")),),
+        withdrawal_policies=(FixedRealWithdrawalPolicy(Decimal("0.04")),),
     )
 
 
@@ -833,8 +812,8 @@ def _make_plan(experiment: Any, num_units: int = 2) -> Any:
             parameter_config=ParameterConfiguration(
                 values={"rate": 0.04}
             ),
-            allocation_policy=_TestAllocationPolicy(),
-            withdrawal_policy=_TestWithdrawalPolicy(),
+            allocation_policy=ConstantAllocationPolicy(Decimal("0.75")),
+            withdrawal_policy=FixedRealWithdrawalPolicy(Decimal("0.04")),
             initial_portfolio=Portfolio(
                 holdings=(
                     AssetHolding(

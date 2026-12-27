@@ -21,8 +21,66 @@ determined by configuration fields such as name, revision, description,
 dataset configuration, and policy definitions. Timestamps, UUIDs, durations,
 and simulation results are provenance or outputs, not identity.
 
+**Scope:** Equivalence covers the `ExperimentDefinition`: name, revision,
+description, dataset fingerprint, horizon, initial wealth, cohort start dates and
+the policies in the definition. It does not cover plan units. Study builders put
+only representative policies in the definition: normally the first value of each
+policy array; for Part 52 a policy whose borrow percentage and drawdown threshold
+are left at zero; for Part 42 fixed policies that ignore the configuration. The
+definition also has a single horizon, not the horizon of each unit. A change in
+later sweep values, shorter horizons, expense ratio, final value target or debt
+terms is therefore not detected.
+
+**Plans are not restored:** Because of that scope, an equivalent experiment does
+not prove that the deleted plans belong to the incoming study. Restoring them
+could list the results of one study beside those of another, and would duplicate
+the plan of an identical study, since callers always save the experiment and then
+its plan. Deleted plans and their results stay deleted and hidden from every
+query. The caller saves its plan again under the restored experiment.
+
 **Consequence:** Every future persisted entity must define its explicit
-equivalent-field set.
+equivalent-field set. A query that starts from a plan or result ID must exclude
+deleted plans itself, because their experiment may be active again.
+
+---
+
+## Lossless Policy and Plan-Unit Persistence
+
+**Context:** The policy codecs stored only `equity_allocation` and
+`withdrawal_rate` and filled anything missing with a default. A glidepath was
+stored as 100% equity, an escalating withdrawal lost its escalation rate, and
+policies that differed only in the dropped values collapsed into one row. A
+different study could therefore pass the equivalence check and replace a deleted
+one. Plan units lost their debt parameters and expense ratio in the same way.
+
+**Decision:**
+
+* `POLICY_FIELDS` in `policy_data.py` lists each policy type with all of its
+  constructor parameters. A policy is stored under its exact class name with
+  every parameter. Any other class, subclasses included, is rejected on save.
+  A payload that is incomplete or has unknown keys is rejected on load.
+* Every `PlannedSimulationUnit` field that affects results has its own column.
+  External cash-flow schedules, previously refused, are stored too. The one
+  stored value not returned as given is `horizon_months=None`: the length of the unit's
+  dataset is stored and loaded in its place. It differs from the horizon used in
+  execution, which is the experiment's, if the two lengths differ. Study builders
+  always set the unit horizon.
+* The study stores a SHA-256 over every field of every dataset snapshot. It is
+  part of the equivalent-field set.
+* Loaded policies remain data-only carriers. They expose `policy_type` and
+  `parameters`; executing them is still an error.
+
+**Discarded alternatives:** Reading policy attributes by reflection would store
+new parameters without review and could not tell state from parameters.
+Returning executable policies on load would remove the deliberate separation
+between persisted data and runnable configuration. Migrating version 8 databases
+is impossible: the dropped values are not in them.
+
+**Consequence:** Schema version 9 rejects older databases and their studies must
+be run again. A new policy type or parameter needs an entry in `POLICY_FIELDS`;
+a test over all concrete policy classes fails without it. The
+fingerprint and the policy comparison use the exact decimal text, so `0.6` and
+`0.60` count as different and the restore is refused.
 
 ---
 

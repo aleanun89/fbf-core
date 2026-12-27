@@ -222,8 +222,12 @@ in one `BEGIN IMMEDIATE` transaction. Appends are contiguous and idempotent per
 attempt; coverage verification runs before results become visible.
 Interrupted work is recovered or failed explicitly, never by age.
 
-**Soft deletion:** `deleted_at` columns restore by semantic equivalence of
-content fields, not ID matching.
+**Soft deletion:** Saving an experiment again restores its deleted row by
+semantic equivalence of the `ExperimentDefinition` fields, not ID matching. The
+dataset is compared through a stored fingerprint, because the database keeps no
+copy of the market data. The definition holds only representative policies, so two
+studies with different plans can be equivalent. For that reason deleted plans are
+never restored: the caller saves its plan again.
 
 ---
 

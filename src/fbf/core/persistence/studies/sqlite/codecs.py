@@ -24,7 +24,9 @@ from fbf.core.persistence.studies.sqlite.policy_data import (
     PersistedAllocationPolicy,
     PersistedWithdrawalPolicy,
     allocation_policy_from_parameters,
+    allocation_policy_to_parameters,
     withdrawal_policy_from_parameters,
+    withdrawal_policy_to_parameters,
 )
 from fbf.core.persistence.studies.sqlite.serializers import to_canonical_json
 
@@ -35,7 +37,6 @@ if TYPE_CHECKING:
     from fbf.core.execution.pipeline.simulation import MonthlyResult, SimulationResult
 
 from fbf.core.persistence.studies.sqlite.sqlite_repository import (
-    JSONScalar,
     JSONValue,
     PolicyKind,
     SerializedSimulationResult,
@@ -63,44 +64,34 @@ _ConcreteWithdrawalPolicy = PersistedWithdrawalPolicy
 
 
 class AllocationPolicyCodec:
-    """Codec for AllocationPolicy-compatible objects.
+    """Codec for every concrete allocation policy.
 
-    Legacy policies serialize ``equity_allocation``; explicit multi-asset
-    policies serialize their ``allocations`` mapping (asset-class id → weight
-    string) so the complete allocation round-trips losslessly.
+    Serializes the policy type with all of its parameters and loads a data-only
+    ``PersistedAllocationPolicy``; execution of the loaded policy is rejected.
     """
 
     policy_type: str = "AllocationPolicy"
     policy_kind: PolicyKind = PolicyKind.ALLOCATION
 
     def dump(self, policy: Any) -> Mapping[str, JSONValue]:
-        allocations = getattr(policy, "allocations", None)
-        if allocations:
-            return {
-                "allocations": {
-                    str(asset_id): str(weight) for asset_id, weight in allocations
-                }
-            }
-        equity = str(getattr(policy, "equity_allocation", "1.0"))
-        return {"equity_allocation": equity}
+        return allocation_policy_to_parameters(policy)
 
     def load(self, parameters: Mapping[str, JSONValue]) -> Any:
         return allocation_policy_from_parameters(parameters)
 
 
 class WithdrawalPolicyCodec:
-    """Codec for WithdrawalPolicy-compatible objects.
+    """Codec for every concrete withdrawal policy.
 
-    Serializes withdrawal_rate and loads a data-only
+    Serializes the policy type with all of its parameters and loads a data-only
     ``PersistedWithdrawalPolicy``; execution of the loaded policy is rejected.
     """
 
     policy_type: str = "WithdrawalPolicy"
     policy_kind: PolicyKind = PolicyKind.WITHDRAWAL
 
-    def dump(self, policy: Any) -> Mapping[str, JSONScalar]:
-        rate = str(getattr(policy, "withdrawal_rate", "0.04"))
-        return {"withdrawal_rate": rate}
+    def dump(self, policy: Any) -> Mapping[str, JSONValue]:
+        return withdrawal_policy_to_parameters(policy)
 
     def load(self, parameters: Mapping[str, JSONValue]) -> Any:
         return withdrawal_policy_from_parameters(parameters)

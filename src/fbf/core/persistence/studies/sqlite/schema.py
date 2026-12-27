@@ -1,12 +1,12 @@
-"""SQLite schema DDL constants (v0.8).
+"""SQLite schema DDL constants (v0.9).
 
-Schema version 8 persists AssetClass metadata in a normalized table and keeps
-WithdrawalDecision as a structured payload so every field round-trips
-losslessly. Databases created by older schema versions are rejected rather than
-migrated; persisted studies must be regenerated.
+Schema version 9 persists every policy parameter, every plan-unit field and the
+fingerprint of the study dataset. A unit without its own horizon is stored with the
+length of its dataset. Databases created by older schema versions are rejected
+rather than migrated; persisted studies must be regenerated.
 """
 
-SCHEMA_VERSION: int = 8
+SCHEMA_VERSION: int = 9
 
 PRAGMA_FOREIGN_KEYS = "PRAGMA foreign_keys = ON"
 PRAGMA_WAL = "PRAGMA journal_mode = WAL"
@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS experiments (
     revision TEXT NOT NULL,
     description TEXT NOT NULL,
     dataset_identifier TEXT,
+    dataset_fingerprint TEXT,
     horizon_months INTEGER NOT NULL CHECK(horizon_months > 0),
     initial_wealth TEXT NOT NULL,
     initial_wealth_currency TEXT NOT NULL,
@@ -81,8 +82,7 @@ CREATE TABLE IF NOT EXISTS experiment_policies (
     policy_id TEXT NOT NULL REFERENCES policies(policy_id),
     policy_kind TEXT NOT NULL CHECK(policy_kind IN ("allocation", "withdrawal")),
     policy_index INTEGER NOT NULL CHECK(policy_index >= 0),
-    PRIMARY KEY(experiment_id, policy_kind, policy_index),
-    UNIQUE(experiment_id, policy_id, policy_kind)
+    PRIMARY KEY(experiment_id, policy_kind, policy_index)
 );
 """
 
@@ -109,6 +109,15 @@ CREATE TABLE IF NOT EXISTS planned_units (
     initial_portfolio_json TEXT NOT NULL,
     final_value_target TEXT,
     withdrawal_base_json TEXT,
+    external_cash_flow_json TEXT,
+    interest_rate TEXT,
+    interest_rate_schedule_json TEXT,
+    ltv_limit TEXT,
+    ltv_enforcement INTEGER NOT NULL DEFAULT 1 CHECK(ltv_enforcement IN (0,1)),
+    loan_draw_rate TEXT,
+    expense_ratio TEXT,
+    debt_interest_rate_is_real INTEGER NOT NULL DEFAULT 0
+        CHECK(debt_interest_rate_is_real IN (0,1)),
     dataset_start_date TEXT NOT NULL,
     horizon_months INTEGER NOT NULL CHECK(horizon_months > 0),
     UNIQUE(plan_id, unit_index),

@@ -36,6 +36,10 @@ from fbf.core.domain.model.dataset import Dataset
 from fbf.core.domain.model.market_snapshot import MarketSnapshot
 from fbf.core.domain.model.money import Currency, Money
 from fbf.core.domain.model.portfolio import AssetHolding, Portfolio
+from fbf.core.domain.policies import (
+    ConstantAllocationPolicy,
+    FixedRealWithdrawalPolicy,
+)
 from fbf.core.domain.policies.allocation_policy import AllocationPolicy
 from fbf.core.domain.policies.decisions import AllocationDecision, WithdrawalDecision
 from fbf.core.domain.policies.withdrawal_policy import WithdrawalPolicy
@@ -55,11 +59,14 @@ from fbf.core.persistence.studies.sqlite import (
     ResultsNotFoundError,
     SQLiteRepository,
     StudyNotFoundError,
-    UnsupportedSerializationError,
 )
 from fbf.core.persistence.studies.sqlite.codecs import (
     AllocationPolicyCodec,
     WithdrawalPolicyCodec,
+)
+from fbf.core.persistence.studies.sqlite.policy_data import (
+    PersistedAllocationPolicy,
+    PersistedWithdrawalPolicy,
 )
 from fbf.core.persistence.studies.sqlite.serializers import (
     deserialize_decimal,
@@ -229,33 +236,6 @@ def get_dummy_context() -> PersistenceReconstructionContext:
     )
 
 
-class ParametricAllocationPolicy(AllocationPolicy):
-    """Allocation policy whose serialized params carry a distinguishing ratio."""
-
-    def __init__(self, equity_allocation: str) -> None:
-        self.equity_allocation = equity_allocation
-
-    def decide(self, context: object) -> AllocationDecision:
-        return AllocationDecision(
-            reason="parametric",
-            allocation_target=AllocationTarget(weights={}),
-        )
-
-
-class ParametricWithdrawalPolicy(WithdrawalPolicy):
-    """Withdrawal policy whose serialized params carry a distinguishing rate."""
-
-    def __init__(self, withdrawal_rate: str) -> None:
-        self.withdrawal_rate = withdrawal_rate
-
-    def decide(self, context: object) -> WithdrawalDecision:
-        return WithdrawalDecision(
-            reason="parametric",
-            nominal_amount=Money(Decimal("100"), Currency.EUR),
-            real_amount=Money(Decimal("100"), Currency.EUR),
-        )
-
-
 def get_detailed_context() -> PersistenceReconstructionContext:
     """Context whose codecs serialize policies by their actual parameters.
 
@@ -307,8 +287,8 @@ def make_restore_experiment(
         horizon_months=120,
         initial_wealth=Money(Decimal("500000.00"), Currency.EUR),
         cohorts=(CohortSpecification(start_date=date(2000, 1, 1)),),
-        allocation_policies=(ParametricAllocationPolicy(equity),),
-        withdrawal_policies=(ParametricWithdrawalPolicy(rate),),
+        allocation_policies=(ConstantAllocationPolicy(Decimal(equity)),),
+        withdrawal_policies=(FixedRealWithdrawalPolicy(Decimal(rate)),),
     )
 
 
@@ -690,7 +670,7 @@ def test_restore_allowed_identical_deterministic_content(repo: SQLiteRepository)
     assert restored_id == exp_id
     loaded = repo.load_experiment(identity, ctx)
     assert loaded.horizon_months == 120
-    loaded_alloc = cast(ParametricAllocationPolicy, loaded.allocation_policies[0])
+    loaded_alloc = cast(PersistedAllocationPolicy, loaded.allocation_policies[0])
     assert loaded_alloc.equity_allocation == "0.60"
 
 
@@ -841,8 +821,8 @@ def test_restore_allowed_timestamp_differences_do_not_block(
     )
     assert restored_id == exp_id
     loaded = repo.load_experiment(identity, ctx)
-    alloc = cast(ParametricAllocationPolicy, loaded.allocation_policies[0])
-    withdrawn = cast(ParametricWithdrawalPolicy, loaded.withdrawal_policies[0])
+    alloc = cast(PersistedAllocationPolicy, loaded.allocation_policies[0])
+    withdrawn = cast(PersistedWithdrawalPolicy, loaded.withdrawal_policies[0])
     assert alloc.equity_allocation == "0.60"
     assert withdrawn.withdrawal_rate == "0.04"
 
@@ -908,7 +888,7 @@ def test_plan_save_and_load_unit_count(repo: SQLiteRepository) -> None:
     assert len(loaded.units) == 6
 
 
-def test_save_plan_rejects_external_cash_flow_schedule(
+def test_plan_external_cash_flow_schedule_round_trip(
     repo: SQLiteRepository,
 ) -> None:
     ctx = get_dummy_context()
@@ -927,14 +907,14 @@ def test_save_plan_rejects_external_cash_flow_schedule(
     plan = ResearchPlan(
         experiment_definition=experiment, units=(scheduled_unit,)
     )
-    before = repo.list_plans_for_experiment(exp_id)
 
-    with pytest.raises(
-        UnsupportedSerializationError, match="external cash-flow"
-    ):
-        repo.save_plan(plan, exp_id, ctx)
+    plan_id = repo.save_plan(plan, exp_id, ctx)
 
-    assert repo.list_plans_for_experiment(exp_id) == before
+    loaded_unit = repo.load_plan(plan_id, ctx).units[0]
+    assert (
+        loaded_unit.external_cash_flow_schedule
+        == scheduled_unit.external_cash_flow_schedule
+    )
 
 
 def test_plan_unit_order_preserved(repo: SQLiteRepository) -> None:
