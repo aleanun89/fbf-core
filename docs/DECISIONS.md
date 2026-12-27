@@ -61,8 +61,10 @@ one. Plan units lost their debt parameters and expense ratio in the same way.
   A payload that is incomplete or has unknown keys is rejected on load.
 * Every `PlannedSimulationUnit` field that affects results has its own column.
   External cash-flow schedules, previously refused, are stored too. The one
-  value not returned as given is `horizon_months=None`: the effective experiment
-  horizon is stored, so the unit is loaded with that number.
+  value not returned as given is `horizon_months=None`: the length of the unit's
+  dataset is stored and loaded in its place. It differs from the horizon used in
+  execution, which is the experiment's, if the two lengths differ. Study builders
+  always set the unit horizon.
 * The study stores a SHA-256 over every field of every dataset snapshot. It is
   part of the equivalent-field set.
 * Loaded policies remain data-only carriers. They expose `policy_type` and

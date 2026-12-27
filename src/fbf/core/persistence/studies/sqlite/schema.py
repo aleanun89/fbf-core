@@ -2,8 +2,8 @@
 
 Schema version 9 persists every policy parameter, every plan-unit field and the
 fingerprint of the study dataset. A unit without its own horizon is stored with the
-effective experiment horizon. Databases created by older schema versions are
-rejected rather than migrated; persisted studies must be regenerated.
+length of its dataset. Databases created by older schema versions are rejected
+rather than migrated; persisted studies must be regenerated.
 """
 
 SCHEMA_VERSION: int = 9

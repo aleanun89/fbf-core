@@ -378,8 +378,8 @@ properties:
 * **Codec pattern:** New persisted types require encoder/decoders. Lossless
   round-trip is mandatory: every domain object persisted and retrieved must be
   field-for-field identical. The exception is a plan unit without its own
-  horizon: `horizon_months=None` is loaded as the experiment horizon it stands
-  for. An unsupported policy type is rejected on save.
+  horizon: `horizon_months=None` is loaded as the length of the unit's dataset.
+  An unsupported policy type is rejected on save.
   Loaded policies are data-only carriers: they expose the original type name and
   parameters but cannot be executed.
 * **Decimal storage:** All Decimal values stored as strings to avoid
