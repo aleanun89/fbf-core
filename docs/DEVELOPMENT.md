@@ -37,6 +37,15 @@ Run from a clean checkout before committing:
 .venv/bin/pytest tests/contract/ -p no:cacheprovider
 ```
 
+With Docker, the same gate runs without a local Python 3.13. Each command
+rebuilds the image from the working tree:
+
+```bash
+docker compose run --rm --build lint
+docker compose run --rm --build types
+docker compose run --rm --build tests
+```
+
 Heavyweight ERN replication and research-validation workloads are skipped by
 default. Do not enable them as part of routine changes.
 

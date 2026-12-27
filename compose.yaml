@@ -1,0 +1,15 @@
+# Quality gate in containers. See docs/DEVELOPMENT.md, section 2.
+x-gate: &gate
+  build: .
+  image: fbf-core-dev
+
+services:
+  lint:
+    <<: *gate
+    command: ruff check .
+  types:
+    <<: *gate
+    command: mypy --strict .
+  tests:
+    <<: *gate
+    command: pytest -p no:cacheprovider
