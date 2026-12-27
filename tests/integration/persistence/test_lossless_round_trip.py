@@ -61,6 +61,7 @@ from fbf.core.persistence.studies.sqlite import (
 from fbf.core.study.internal.cohort.specification import CohortSpecification
 from fbf.core.study.internal.experiment.definition import ExperimentDefinition
 from fbf.core.study.internal.parameter.configuration import ParameterConfiguration
+from fbf.core.persistence.studies.sqlite.sqlite_repository import PolicyKind
 from fbf.core.study.plan import PlannedSimulationUnit, ResearchPlan
 
 _EQUITY = AssetClass(id="equity", name="Equity", description="Stocks")
@@ -486,6 +487,65 @@ def test_incomplete_policy_payload_is_never_completed_with_defaults(
 # ---------------------------------------------------------------------------
 # Plan units
 # ---------------------------------------------------------------------------
+class _CustomCodec:
+    policy_type = "_UnknownAllocation"
+    policy_kind = PolicyKind.ALLOCATION
+
+    def dump(self, policy: Any) -> dict[str, Any]:
+        if type(policy) is not _UnknownAllocation:
+            raise UnsupportedSerializationError(type(policy).__name__)
+        return {"equity": str(policy.equity_allocation)}
+
+    def load(self, parameters: Mapping[str, Any]) -> _UnknownAllocation:
+        return _UnknownAllocation(Decimal(parameters["equity"]))
+
+
+def _context_with_custom_codec(*, custom_first: bool) -> PersistenceReconstructionContext:
+    context = _context()
+    custom: dict[tuple[str, str], Any] = {
+        ("allocation", _CustomCodec.policy_type): _CustomCodec()
+    }
+    built_in = dict(context.policy_codecs)
+    codecs = {**custom, **built_in} if custom_first else {**built_in, **custom}
+    return replace(context, policy_codecs=codecs)
+
+
+@pytest.mark.parametrize("custom_first", (False, True), ids=("last", "first"))
+def test_custom_codec_is_found_in_any_registration_order(
+    tmp_path: Path, custom_first: bool
+) -> None:
+    context = _context_with_custom_codec(custom_first=custom_first)
+    custom = _UnknownAllocation(Decimal("0.60"))
+    experiment = _experiment(allocations=(custom, _CONSTANT))
+    repo = SQLiteRepository(str(tmp_path / "p.db"))
+    experiment_id = repo.save_experiment(_IDENTITY, experiment, context)
+    plan_id = repo.save_plan(
+        ResearchPlan(experiment, (_unit(allocation=custom),)), experiment_id, context
+    )
+
+    loaded: Any = repo.load_plan(plan_id, context)
+
+    first, second = loaded.experiment_definition.allocation_policies
+    for policy in (first, loaded.units[0].allocation_policy):
+        assert type(policy) is _UnknownAllocation
+        assert repr(policy.equity_allocation) == repr(custom.equity_allocation)
+    assert second.policy_type == "ConstantAllocationPolicy"
+
+
+def test_policy_no_codec_accepts_is_rejected(tmp_path: Path) -> None:
+    class _Other(ConstantAllocationPolicy):
+        pass
+
+    repo = SQLiteRepository(str(tmp_path / "p.db"))
+
+    with pytest.raises(UnsupportedSerializationError, match="_Other"):
+        repo.save_experiment(
+            _IDENTITY,
+            _experiment(allocations=(_Other(Decimal("0.6")),)),
+            _context_with_custom_codec(custom_first=False),
+        )
+
+
 
 # One non-default value per optional unit field. ``horizon_months`` is set by
 # ``_unit`` because it also defines the persisted dataset window.

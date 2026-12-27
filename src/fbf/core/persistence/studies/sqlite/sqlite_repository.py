@@ -30,6 +30,7 @@ from .errors import (
     ResultsNotFoundError,
     StaleExecutionAttemptError,
     StudyNotFoundError,
+    UnsupportedSerializationError,
 )
 from .policy_data import (
     allocation_policy_from_parameters,
@@ -131,15 +132,16 @@ def _serialize_policy(
 ) -> tuple[str, dict[str, Any]]:
     """Serialize a policy to ``(policy_type, params_dict)`` for storage.
 
-    A registered codec is tried first, then the built-in policy encoding.
-    Raises ``UnsupportedSerializationError`` for a policy neither can represent.
+    Registered codecs are tried in order, skipping any that rejects the policy,
+    then the built-in policy encoding. Raises ``UnsupportedSerializationError``
+    for a policy none of them can represent.
     """
     for (kind, _ptype), codec in context.policy_codecs.items():
         if kind == policy_kind.value:
             try:
                 candidate = dict(codec.dump(policy))
                 return codec.policy_type, candidate
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, UnsupportedSerializationError):
                 continue
 
     if policy_kind == PolicyKind.ALLOCATION:
@@ -2679,16 +2681,17 @@ class SQLiteRepository:
         self, conn: sqlite3.Connection, policy_id: str, context: PersistenceReconstructionContext
     ) -> Any:
         """Load allocation policy by ID."""
-        return self._load_policy(conn, policy_id, context)
+        return self._load_policy(conn, policy_id, PolicyKind.WITHDRAWAL, context)
 
     def _load_withdrawal_policy(
         self, conn: sqlite3.Connection, policy_id: str, context: PersistenceReconstructionContext
     ) -> Any:
         """Load withdrawal policy by ID."""
-        return self._load_policy(conn, policy_id, context)
+        return self._load_policy(conn, policy_id, PolicyKind.ALLOCATION, context)
 
     def _load_policy(
-        self, conn: sqlite3.Connection, policy_id: str, context: PersistenceReconstructionContext
+        self, conn: sqlite3.Connection, policy_id: str, policy_kind: PolicyKind,
+        context: PersistenceReconstructionContext
     ) -> Any:
         """Load policy by ID from policies table.
 
@@ -2705,11 +2708,8 @@ class SQLiteRepository:
         policy_type, params_json = row
         params = from_canonical_json(params_json)
 
-        # Determine policy kind from stored type
-        kind = "allocation" if policy_type == "AllocationPolicy" else "withdrawal"
-
         # Check for a registered codec
-        codec = context.policy_codecs.get((kind, policy_type))
+        codec = context.policy_codecs.get((policy_kind.value, policy_type))
         if codec is not None:
             return codec.load(params)
 
