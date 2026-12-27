@@ -35,9 +35,9 @@ numba = [
 dev = [
     "pytest>=8",
     "pytest-cov",
-    "ruff",
+    "ruff==0.17.8",
     "black",
-    "mypy",
+    "mypy==2.5.0",
     "openpyxl>=3.1",
     "pyyaml>=6.0",
     "types-PyYAML",
