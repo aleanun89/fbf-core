@@ -149,6 +149,13 @@ def _serialize_policy(
     return "WithdrawalPolicy", withdrawal_policy_to_parameters(policy)
 
 
+# Restoring a deleted experiment leaves its earlier plans deleted, so a query that
+# starts from a plan or result ID must check the plan itself.
+_PLAN_NOT_DELETED = (
+    "plan_id IN (SELECT plan_id FROM research_plans WHERE deleted_at IS NULL)"
+)
+
+
 def _dataset_fingerprint(dataset: Dataset) -> str:
     """Return a SHA-256 over every field of every snapshot of *dataset*."""
     digest = hashlib.sha256(dataset.frequency.encode("utf-8"))
@@ -191,9 +198,9 @@ def _optional_decimal_from_text(value: str | None) -> Decimal | None:
     return None if value is None else Decimal(value)
 
 
-# Fields that determine the actual simulation and therefore MUST match for a
-# logically deleted experiment to be considered semantically equivalent. These
-# are explicitly enumerable so that no field is silently ignored.
+# ``ExperimentDefinition`` fields that MUST match for a logically deleted
+# experiment to be considered semantically equivalent. Plan units are not covered.
+# These are explicitly enumerable so that no field is silently ignored.
 _DETERMINISTIC_EXPERIMENT_FIELDS = (
     "name",
     "revision",
@@ -298,13 +305,17 @@ def experiments_semantically_equivalent(
     experiment_b: ExperimentDefinition,
     context: PersistenceReconstructionContext,
 ) -> bool:
-    """Return True if two experiments are deterministically semantically equivalent.
+    """Return True if two experiment definitions are semantically equivalent.
 
-    Compares every field that determines the actual simulation — natural
-    identity ``(name, revision)``, description, dataset fingerprint, horizon,
-    initial wealth, serialized allocation/withdrawal policies in index order,
-    and cohort start dates. Timestamps, storage UUIDs, and execution outputs
-    are intentionally excluded (see ``_NON_DETERMINISTIC_FIELDS_DOC``).
+    Compares the ``ExperimentDefinition`` fields only: natural identity
+    ``(name, revision)``, description, dataset fingerprint, horizon, initial
+    wealth, serialized allocation/withdrawal policies in index order, and cohort
+    start dates. Timestamps, storage UUIDs, and execution outputs are
+    intentionally excluded (see ``_NON_DETERMINISTIC_FIELDS_DOC``).
+
+    True does not mean that two studies have the same plan. Study builders put
+    only representative policies in the definition, so later sweep values and
+    unit parameters such as the expense ratio or debt terms are not compared.
 
     Parameters
     ----------
@@ -588,12 +599,15 @@ class SQLiteRepository:
 
         Idempotent logical-deletion restore rule: when an experiment with the
         same natural identity ``(name, revision)`` exists but has been logically
-        deleted, the deleted row and its plans are restored **if and only if** the
-        incoming experiment is deterministically semantically equivalent to the
-        stored one (see ``experiments_semantically_equivalent``). If they differ in any
-        deterministic configuration field the restore is refused with
-        ``DuplicateStudyError``. An active (non-deleted) duplicate always raises
-        ``DuplicateStudyError`` as before.
+        deleted, the deleted row is restored **if and only if** the incoming
+        experiment is semantically equivalent to the stored one (see
+        ``experiments_semantically_equivalent``). If any compared field differs the
+        restore is refused with ``DuplicateStudyError``. An active (non-deleted)
+        duplicate always raises ``DuplicateStudyError``.
+
+        The plans deleted with the experiment stay deleted, because the
+        experiment row cannot prove that they belong to the incoming study. Save
+        the plan again with ``save_plan``.
         """
         validate_context(context)
 
@@ -732,12 +746,23 @@ class SQLiteRepository:
 
         Raises ``DuplicateStudyError`` (refusing to restore) when the incoming
         experiment differs from the stored, logically deleted entry in any
-        deterministic field. Otherwise restores the experiment and its plans by
-        clearing ``deleted_at``, reusing the existing ``experiment_id``. The
-        comparison and both updates share one transaction.
+        compared field, or when another writer has already restored the entry.
+        Otherwise clears ``deleted_at`` on the experiment, reusing its
+        ``experiment_id``; its plans stay deleted. The checks and the update
+        share one transaction.
         """
         incoming_snapshot = _experiment_snapshot_from_object(identity, experiment, context)
         with self._connect_immediate() as conn:
+            still_deleted = conn.execute(
+                "SELECT 1 FROM experiments "
+                "WHERE experiment_id = ? AND deleted_at IS NOT NULL",
+                (experiment_id,),
+            ).fetchone()
+            if not still_deleted:
+                raise DuplicateStudyError(
+                    "Experiment already exists with name "
+                    f"'{identity.name}' and revision '{identity.revision}'"
+                )
             stored_snapshot = self._stored_experiment_snapshot(
                 conn, identity, experiment_id
             )
@@ -754,18 +779,15 @@ class SQLiteRepository:
                 "WHERE experiment_id = ?",
                 (utc_now_iso(), experiment_id),
             )
-            conn.execute(
-                "UPDATE research_plans SET deleted_at = NULL WHERE experiment_id = ?",
-                (experiment_id,),
-            )
 
     def logical_delete_experiment(self, identity: ExperimentIdentity) -> None:
         """Logically delete an experiment and its research plans.
 
         Sets ``deleted_at`` on the matching ``(name, revision)`` row and on every
-        of its research plans so they are hidden from all query APIs. The rows are
-        retained so that a semantically equivalent re-save can restore them
-        (see ``save_experiment``). Does nothing if no matching row exists.
+        of its research plans so they, and the plans' results, are hidden from all
+        query APIs. The rows are retained: a semantically equivalent re-save
+        restores the experiment row but not its plans (see ``save_experiment``).
+        Raises ``StudyNotFoundError`` if no matching row exists.
         """
         with self._connect_immediate() as conn:
             row = conn.execute(
@@ -921,7 +943,7 @@ class SQLiteRepository:
                 """
                 SELECT experiment_id, created_at, unit_count, status
                 FROM research_plans
-                WHERE plan_id = ?
+                WHERE plan_id = ? AND deleted_at IS NULL
                 """,
                 (plan_id,),
             ).fetchone()
@@ -986,13 +1008,19 @@ class SQLiteRepository:
         """Return the current attempt snapshot for ``result_id``.
 
         Unlike ``load_execution_result`` this exposes incomplete attempts so
-        operators can inspect and explicitly recover them.
+        operators can inspect and explicitly recover them.  Attempts of a
+        deleted plan are not returned.
         """
         with self._connect() as conn:
-            return self._load_attempt_row(conn, result_id)
+            row = conn.execute(
+                f"SELECT {self._ATTEMPT_COLUMNS} FROM execution_results "
+                f"WHERE result_id = ? AND {_PLAN_NOT_DELETED}",
+                (result_id,),
+            ).fetchone()
+        return self._attempt_from_row(row) if row else None
 
     def list_incomplete_executions(self) -> list[ExecutionAttempt]:
-        """List attempts still marked ``executing``.
+        """List attempts still marked ``executing``, except those of deleted plans.
 
         This is a diagnostic/recovery API.  It never changes state based on
         elapsed time; callers must explicitly abandon or retry an attempt.
@@ -1000,7 +1028,8 @@ class SQLiteRepository:
         with self._connect() as conn:
             rows = conn.execute(
                 f"SELECT {self._ATTEMPT_COLUMNS} FROM execution_results "
-                "WHERE status = 'executing' ORDER BY updated_at, executed_at"
+                f"WHERE status = 'executing' AND {_PLAN_NOT_DELETED} "
+                "ORDER BY updated_at, executed_at"
             ).fetchall()
         return [self._attempt_from_row(row) for row in rows]
 
@@ -1522,19 +1551,21 @@ class SQLiteRepository:
             # IDs are opaque UUIDs; try result first, then plan.  This keeps
             # the documented dual lookup working even though both are UUIDs.
             row = conn.execute(
-                """
+                f"""
                 SELECT result_id, plan_id, executed_at, duration_seconds,
                        success_count, failure_count, total_units, status
-                FROM execution_results WHERE result_id = ?
+                FROM execution_results
+                WHERE result_id = ? AND {_PLAN_NOT_DELETED}
                 """,
                 (plan_id_or_result_id,),
             ).fetchone()
             if not row:
                 row = conn.execute(
-                    """
+                    f"""
                     SELECT result_id, plan_id, executed_at, duration_seconds,
                            success_count, failure_count, total_units, status
-                    FROM execution_results WHERE plan_id = ?
+                    FROM execution_results
+                    WHERE plan_id = ? AND {_PLAN_NOT_DELETED}
                     """,
                     (plan_id_or_result_id,),
                 ).fetchone()
@@ -1596,11 +1627,16 @@ class SQLiteRepository:
                     dataset=unit.dataset,
                     allocation_policy=unit.allocation_policy,
                     withdrawal_policy=unit.withdrawal_policy,
+                    final_value_target=unit.final_value_target,
                     withdrawal_base=unit.withdrawal_base,
+                    external_cash_flow_schedule=unit.external_cash_flow_schedule,
                     loan_draw_rate=unit.loan_draw_rate,
                     interest_rate=unit.interest_rate,
+                    interest_rate_schedule=unit.interest_rate_schedule,
                     ltv_limit=unit.ltv_limit,
                     ltv_enforcement=unit.ltv_enforcement,
+                    expense_ratio=unit.expense_ratio,
+                    debt_interest_rate_is_real=unit.debt_interest_rate_is_real,
                 )
                 for unit in plan.units
             )
@@ -1627,16 +1663,11 @@ class SQLiteRepository:
         Query API for infrastructure layer.
         """
         with self._connect() as conn:
-                    final_value_target=unit.final_value_target,
             row = conn.execute(
-                    external_cash_flow_schedule=unit.external_cash_flow_schedule,
                 "SELECT experiment_id FROM experiments "
                 "WHERE name = ? AND deleted_at IS NULL "
-                    interest_rate_schedule=unit.interest_rate_schedule,
                 "ORDER BY revision DESC LIMIT 1",
                 (name,)
-                    expense_ratio=unit.expense_ratio,
-                    debt_interest_rate_is_real=unit.debt_interest_rate_is_real,
             ).fetchone()
             return row[0] if row else None
 
@@ -1798,7 +1829,8 @@ class SQLiteRepository:
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT result_id FROM execution_results "
-                "WHERE plan_id = ? AND status = 'completed'", (plan_id,)
+                f"WHERE plan_id = ? AND status = 'completed' AND {_PLAN_NOT_DELETED}",
+                (plan_id,),
             ).fetchone()
             return row[0] if row else None
 
@@ -1810,7 +1842,7 @@ class SQLiteRepository:
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT plan_id FROM execution_results "
-                "WHERE result_id = ? AND status = 'completed'",
+                f"WHERE result_id = ? AND status = 'completed' AND {_PLAN_NOT_DELETED}",
                 (result_id,),
             ).fetchone()
             return row[0] if row else None
@@ -1826,11 +1858,11 @@ class SQLiteRepository:
         """
         with self._connect() as conn:
             row = conn.execute(
-                """
+                f"""
                 SELECT result_id, plan_id, executed_at, duration_seconds,
                        success_count, failure_count, total_units
                 FROM execution_results
-                WHERE plan_id = ? AND status = 'completed'
+                WHERE plan_id = ? AND status = 'completed' AND {_PLAN_NOT_DELETED}
                 """,
                 (plan_id,),
             ).fetchone()
@@ -2032,7 +2064,7 @@ class SQLiteRepository:
             erow = conn.execute(
                 "SELECT result_id, total_units, success_count, failure_count "
                 "FROM execution_results "
-                "WHERE result_id = ? AND status = 'completed'",
+                f"WHERE result_id = ? AND status = 'completed' AND {_PLAN_NOT_DELETED}",
                 (result_id,),
             ).fetchone()
             if not erow:
@@ -2134,7 +2166,7 @@ class SQLiteRepository:
         with self._connect() as conn:
             erow = conn.execute(
                 "SELECT result_id FROM execution_results "
-                "WHERE result_id = ? AND status = 'completed'",
+                f"WHERE result_id = ? AND status = 'completed' AND {_PLAN_NOT_DELETED}",
                 (result_id,),
             ).fetchone()
             if not erow:
@@ -2691,13 +2723,13 @@ class SQLiteRepository:
         self, conn: sqlite3.Connection, policy_id: str, context: PersistenceReconstructionContext
     ) -> Any:
         """Load allocation policy by ID."""
-        return self._load_policy(conn, policy_id, PolicyKind.WITHDRAWAL, context)
+        return self._load_policy(conn, policy_id, PolicyKind.ALLOCATION, context)
 
     def _load_withdrawal_policy(
         self, conn: sqlite3.Connection, policy_id: str, context: PersistenceReconstructionContext
     ) -> Any:
         """Load withdrawal policy by ID."""
-        return self._load_policy(conn, policy_id, PolicyKind.ALLOCATION, context)
+        return self._load_policy(conn, policy_id, PolicyKind.WITHDRAWAL, context)
 
     def _load_policy(
         self, conn: sqlite3.Connection, policy_id: str, policy_kind: PolicyKind,
@@ -2899,7 +2931,7 @@ class SQLiteRepository:
         with self._connect() as conn:
             erow = conn.execute(
                 "SELECT result_id FROM execution_results "
-                "WHERE result_id = ? AND status = 'completed'",
+                f"WHERE result_id = ? AND status = 'completed' AND {_PLAN_NOT_DELETED}",
                 (result_id,),
             ).fetchone()
             if not erow:
@@ -2959,7 +2991,7 @@ class SQLiteRepository:
         with self._connect() as conn:
             erow = conn.execute(
                 "SELECT result_id FROM execution_results "
-                "WHERE result_id = ? AND status = 'completed'",
+                f"WHERE result_id = ? AND status = 'completed' AND {_PLAN_NOT_DELETED}",
                 (result_id,),
             ).fetchone()
             if not erow:

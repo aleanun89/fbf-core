@@ -61,10 +61,10 @@ from fbf.core.persistence.studies.sqlite import (
     UnsupportedSerializationError,
     WithdrawalPolicyCodec,
 )
+from fbf.core.persistence.studies.sqlite.sqlite_repository import PolicyKind
 from fbf.core.study.internal.cohort.specification import CohortSpecification
 from fbf.core.study.internal.experiment.definition import ExperimentDefinition
 from fbf.core.study.internal.parameter.configuration import ParameterConfiguration
-from fbf.core.persistence.studies.sqlite.sqlite_repository import PolicyKind
 from fbf.core.study.plan import PlannedSimulationUnit, ResearchPlan
 
 _EQUITY = AssetClass(id="equity", name="Equity", description="Stocks")
@@ -487,9 +487,6 @@ def test_incomplete_policy_payload_is_never_completed_with_defaults(
         AllocationPolicyCodec().load(payload)
 
 
-# ---------------------------------------------------------------------------
-# Plan units
-# ---------------------------------------------------------------------------
 class _CustomCodec:
     policy_type = "_UnknownAllocation"
     policy_kind = PolicyKind.ALLOCATION
@@ -549,6 +546,9 @@ def test_policy_no_codec_accepts_is_rejected(tmp_path: Path) -> None:
         )
 
 
+# ---------------------------------------------------------------------------
+# Plan units
+# ---------------------------------------------------------------------------
 
 # One non-default value per optional unit field. ``horizon_months`` is set by
 # ``_unit`` because it also defines the persisted dataset window.
@@ -749,15 +749,11 @@ def test_different_study_is_not_restored(
     assert deleted is not None
 
 
-def test_identical_study_is_restored_with_its_plans(tmp_path: Path) -> None:
+def test_equal_content_in_separate_objects_is_restored(tmp_path: Path) -> None:
     db = tmp_path / "r.db"
     repo, experiment_id = _save_and_reopen(db, _SAVED)
-    plan = ResearchPlan(_SAVED, (_unit(_glidepath(), _escalating()),))
-    plan_ids = {repo.save_plan(plan, experiment_id, _context()) for _ in range(2)}
     repo.logical_delete_experiment(_IDENTITY)
-    assert repo.list_plans_for_experiment(experiment_id) == []
 
-    # Equal content held by separately built objects, dataset included.
     same = _experiment(
         allocations=(_glidepath(),),
         withdrawals=(_escalating(),),
@@ -768,8 +764,6 @@ def test_identical_study_is_restored_with_its_plans(tmp_path: Path) -> None:
     restored = SQLiteRepository(str(db)).save_experiment(_IDENTITY, same, _context())
 
     assert restored == experiment_id
-    plans = repo.list_plans_for_experiment(experiment_id)
-    assert {row["plan_id"] for row in plans} == plan_ids
 
 
 def test_study_with_repeated_policy_is_restored(tmp_path: Path) -> None:
@@ -778,28 +772,6 @@ def test_study_with_repeated_policy_is_restored(tmp_path: Path) -> None:
     repo.logical_delete_experiment(_IDENTITY)
 
     assert repo.save_experiment(_IDENTITY, experiment, _context()) == experiment_id
-
-
-def test_restore_is_atomic(tmp_path: Path) -> None:
-    db = tmp_path / "r.db"
-    repo, experiment_id = _save_and_reopen(db, _SAVED)
-    repo.save_plan(
-        ResearchPlan(_SAVED, (_unit(_glidepath(), _escalating()),)),
-        experiment_id,
-        _context(),
-    )
-    repo.logical_delete_experiment(_IDENTITY)
-    with sqlite3.connect(str(db)) as conn:
-        conn.execute(
-            "CREATE TRIGGER block_plans BEFORE UPDATE ON research_plans "
-            "BEGIN SELECT RAISE(ABORT, 'blocked'); END"
-        )
-
-    with pytest.raises(sqlite3.IntegrityError, match="blocked"):
-        repo.save_experiment(_IDENTITY, _SAVED, _context())
-
-    with pytest.raises(StudyNotFoundError):
-        repo.load_experiment(experiment_id, _context())
 
 
 # ---------------------------------------------------------------------------

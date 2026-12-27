@@ -1,9 +1,9 @@
 """SQLite schema DDL constants (v0.9).
 
 Schema version 9 persists every policy parameter, every plan-unit field and the
-fingerprint of the study dataset, so that studies round-trip losslessly and only
-identical ones are restored after deletion. Databases created by older schema
-versions are rejected rather than migrated; persisted studies must be regenerated.
+fingerprint of the study dataset. A unit without its own horizon is stored with the
+effective experiment horizon. Databases created by older schema versions are
+rejected rather than migrated; persisted studies must be regenerated.
 """
 
 SCHEMA_VERSION: int = 9
