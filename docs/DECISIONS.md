@@ -502,6 +502,9 @@ checked by `tools/ern/build_part1920_residual_batch.py` and verified by
 treated six residual anchors as fully explained, nine as partially explained,
 and five as having no meaningful source-supported change; closure downgraded the
 six proposals and accepted all 20 anchors as unresolved limitations. The
+fixtures keep the original proposals only as downgraded historical evidence:
+historical numerical support is not a current full attribution, and the
+proposals are not current full-attribution claims. The
 corrected 46-anchor baseline and controlled comparison matrix are frozen in
 `tests/fixtures/ern/part1920_residual_attribution_matrix.json` and verified by
 `tests/unit/research/test_part1920_residual_attribution_matrix.py`.
